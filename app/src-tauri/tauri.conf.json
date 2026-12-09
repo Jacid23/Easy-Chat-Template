@@ -27,7 +27,7 @@
   },
   "bundle": {
     "active": true,
-    "targets": ["nsis", "msi", "dmg", "appimage", "deb"],
+    "targets": "all",
     "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns", "icons/icon.ico"],
     "shortDescription": "Chat template translator and editor",
     "longDescription": "Paste a chat template or pick a model from LM Studio, change its settings with real controls, preview exactly what the model sees, and export a fixed template."
