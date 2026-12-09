@@ -4,10 +4,12 @@
  */
 
 export type SettingValue = boolean | number | string | null;
+/** Values an edit can write: a plain value or a list of strings (e.g. built-in tools). */
+export type EditValue = SettingValue | string[];
 
 export type Edit =
   /** Make a setting default to `value` when the app does not send it. */
-  | { kind: "default"; name: string; value: SettingValue }
+  | { kind: "default"; name: string; value: EditValue }
   /** Change a top-level `{% set name = literal %}` constant. */
   | { kind: "constant"; name: string; value: string | number }
   /** Replace one string literal (located by its offsets in the original source). */
@@ -65,7 +67,8 @@ function unescapeChar(c: string): string {
   }
 }
 
-export function jinjaLiteral(value: SettingValue, quote: "'" | '"' = "'"): string {
+export function jinjaLiteral(value: EditValue, quote: "'" | '"' = "'"): string {
+  if (Array.isArray(value)) return "[" + value.map((v) => jinjaLiteral(v, quote)).join(", ") + "]";
   if (value === null) return "none";
   if (typeof value === "boolean") return value ? "true" : "false";
   if (typeof value === "number") return String(value);
