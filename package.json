@@ -1,0 +1,12 @@
+{
+  "name": "easy-chat-template",
+  "private": true,
+  "version": "0.1.0",
+  "workspaces": ["packages/*", "app"],
+  "scripts": {
+    "test": "npm run test -w @ect/core",
+    "dev": "npm run dev -w app",
+    "build:web": "npm run build -w app",
+    "tauri": "npm run tauri -w app"
+  }
+}
