@@ -1,0 +1,114 @@
+# Design rules
+
+These rules come from Jacid23's direction for the app. They decide what the app shows and how it behaves.
+When a change conflicts with one of them, the rule wins.
+
+## Who it's for
+
+People who run models locally and want to change how a model behaves **without reading template code**.
+Most of them have never seen a chat template. The app has to look and feel like any other settings screen
+people already use. Nice UI is a requirement: if it looks like a developer tool, people won't use it.
+
+## 1. Code only at the two ends
+
+The only template code anyone sees is the **original** (what came in) and the **new** template (what
+goes out), on the *Templates* page. Everything in between uses plain words and normal controls:
+
+- no variable names in Easy mode
+- no rendered prompts, special tokens, diffs or test tables
+- no raw error messages in Easy mode ("Cannot apply filter join…" becomes "Turning thinking off breaks
+  this model")
+
+## 2. Categories with normal controls
+
+Settings are sorted into fixed categories, so every model looks familiar:
+
+| Category | Holds |
+| --- | --- |
+| Thinking | thinking on/off, how hard it thinks |
+| Personality & modes | built-in modes and personas (e.g. DavidAU's 74 modes) |
+| Instructions | built-in system prompt, identity line, date, knowledge cutoff, mode instruction texts |
+| Tools | tool-calling options, built-in tools, history limits for tools |
+| Pictures & video | image and video labelling |
+| Conversation memory | keeping earlier thinking, continuing the last message |
+| Other settings | everything else the template lets you change |
+
+A category the template doesn't use doesn't appear. Each setting gets the control that fits it:
+
+| What it is | Control |
+| --- | --- |
+| on / off | toggle |
+| ordered levels (low → high, none → max) | slider with labelled stops |
+| a few choices | segmented buttons |
+| many choices | cards with a name and a one-line description, grouped, with search |
+| a number | number field, or a slider when the template states a range |
+| text | text box |
+| a list (e.g. built-in tools) | checkboxes |
+
+**Every editable point is shown**, including values set inside the template ("constants") and each
+piece of built-in instruction text.
+
+## 3. Easy and Advanced
+
+- One switch in the top bar. **Both modes show every setting**, with the same layout and controls.
+- **Easy** explains each setting so anyone can understand it: what it is, and how changing it *should*
+  change the model ("Off: faster replies that use fewer tokens, but weaker on hard problems"). The wording
+  stays honest ("should", "usually") because fine-tunes don't always follow their template.
+- **Advanced** uses the correct terminology: variable names, types and what the template does.
+- Every setting has an **ⓘ info icon**. Hover or focus shows the explanation for the current mode, and a
+  link flips to the other mode's explanation.
+- Switching modes never loses anything you've set. Both modes edit the same settings. The app remembers
+  the last mode.
+- Common settings are written by hand in both voices (`packages/core/src/known.ts`). Unusual ones (custom
+  modes, internal values) get descriptions from AI, written once per template and cached. Without AI,
+  they fall back to cleaned-up names and a generic sentence.
+
+## 4. Default tag
+
+Every control marks the **original template's value** with a *Default* tag: a chip in the row, a label
+under the slider stop, a dot on the segmented button, a badge on the card. After a change, the row shows
+*Changed*, *Default: X* and a one-click reset. "Default" always means the model maker's original.
+
+## 5. Where templates come from
+
+You don't drop files in. **The template is pulled from the model's Hugging Face repo**, so it's always the
+original the model maker published:
+
+- search by name, or paste a model ID or Hugging Face link
+- GGUF repos: the template comes from the GGUF header (via the Hugging Face API, no model download)
+- other repos: `chat_template.jinja`, `chat_template.json` or `tokenizer_config.json`
+- pinned to the exact commit, which is recorded with the backup
+- gated models (Llama, Gemma…) need a free Hugging Face token, set in Settings
+- LM Studio models: LM Studio's folders are named after the repo, so picking an installed model pulls
+  that repo's original. If Hugging Face can't be reached, the template inside the model file is used,
+  and the app says so.
+- Pasting a template is only a fallback, for models that aren't on Hugging Face.
+
+## 6. Files: original, backup, new
+
+1. The **original** stays where it is and is never written to (the Hugging Face repo, or the model file).
+2. The moment a template loads, the app saves a **backup** to its AppData folder, before any change:
+   `%APPDATA%\io.github.jacid23.easychattemplate\backups\` on Windows, the app-data folder on Mac and
+   Linux. It's named after the model plus the date and time, with a `.source.json` beside it recording
+   the repo, commit and file. *Menu → Open backups folder* opens it.
+3. **Save** writes the **new** template wherever you choose, named `<model> (new).jinja` by default.
+
+Template files are small (the largest seen is 244 KB), so keeping every backup costs nothing.
+
+## 7. Testing is silent
+
+Every change is tested in the background: sample conversations are rendered with the original and the new
+template, with thinking sent on, off and not at all. The result is **one line** next to Save: "Tested:
+everything still works", "Tested: works, and fixes 4 problems", or a plain warning naming what breaks.
+
+When the engine can work out a fix for a problem (like DavidAU's crash when thinking is off), the problem
+appears at the top of the page with a **Fix it** button and an Undo.
+
+## 8. AI
+
+Local AI first (any OpenAI-compatible server), with a frontier API as the fallback (Claude, OpenAI, Gemini
+or any compatible service). AI only writes descriptions; every change is made and tested by the engine.
+
+- With a local model, descriptions are written automatically when a template loads.
+- With only a paid API, the app asks first ("Describe unusual settings with Claude").
+- Only template text is sent, never chats.

@@ -134,22 +134,40 @@ export function describeOption(
 }
 
 export interface SettingDescription {
+  /** Easy-mode name, 2-5 words. */
   label: string;
-  description: string;
+  /** What it is, in plain words. */
+  what: string;
+  /** How changing it should affect the model, in plain words. */
+  effect: string;
+  /** One sentence for people who know templates. */
+  technical: string;
 }
 
 export function describeSetting(
-  input: { name: string; snippet: string },
+  input: { name: string; snippet: string; current?: string },
   local: AiComplete | null,
   frontier: AiComplete | null,
 ): Promise<TieredResult<SettingDescription>> {
   const prompt =
-    `These lines from a chat template use the setting "${input.name}". Explain the setting for a settings screen.\n\n` +
-    `<template_lines>\n${input.snippet}\n</template_lines>\n\n` +
-    `Answer with only a JSON object: {"label": "2-5 words", "description": "what it changes, one plain sentence"}`;
+    `These lines from a chat template use the value "${input.name}"` +
+    (input.current ? ` (currently ${input.current})` : "") +
+    `. Explain it for a settings screen used by people who are not programmers.
+
+` +
+    `<template_lines>
+${input.snippet}
+</template_lines>
+
+` +
+    `Answer with only a JSON object: {"label": "2-5 plain words", "what": "what it is, one plain sentence", ` +
+    `"effect": "how changing it should change the model's behavior, one plain sentence", ` +
+    `"technical": "one precise sentence for template authors"}`;
   return tiered(
     [{ role: "system", content: SYSTEM }, { role: "user", content: prompt }],
-    (o) => (isText(o.label, 7) && isText(o.description, 40) ? { label: String(o.label).trim(), description: String(o.description).trim() } : null),
+    (o) => (isText(o.label, 7) && isText(o.what, 40) && isText(o.effect, 45) && isText(o.technical, 50)
+      ? { label: String(o.label).trim(), what: String(o.what).trim(), effect: String(o.effect).trim(), technical: String(o.technical).trim() }
+      : null),
     local,
     frontier,
   );

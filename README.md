@@ -1,74 +1,77 @@
 # Easy Chat Template
 
-**Turn a model's chat template into real settings you can change, then copy out a fixed template.**
+**Pick a model, flip simple switches, get a new chat template. No code reading required.**
 
-Every local model ships with a chat template: a small Jinja program that turns your conversation into the
-exact text the model reads. It decides where the system prompt goes, whether the model "thinks" first, how
-tools are described and what happens when a setting isn't sent. LM Studio and similar apps run it for you,
-but they show only a few of its settings, and some templates are enormous. One popular fine-tune ships a
-244 KB template with about 74 hidden modes, and it crashes when thinking is turned off.
+Every local model ships with a chat template: a small program that turns your conversation into the exact
+text the model reads. It decides whether the model thinks before answering, what it's told about itself,
+which built-in modes it has, how tools work, and more. Apps like LM Studio show only a few of those
+settings. Some templates hide dozens: one popular fine-tune has 74 built-in modes and breaks when thinking
+is turned off.
 
-Easy Chat Template reads the whole thing and gives you:
+Easy Chat Template shows **all of them, as a normal settings screen**:
 
-- **Switches and menus for every setting** the template understands, such as thinking on or off, reasoning
-  effort, named modes, the built-in system prompt and tool options. Each one shows what it does now when
-  nothing is sent.
-- **A live preview** of the exact text the model receives, with special tokens highlighted. You can switch
-  between conversations (with a system prompt, without one, multi-turn, tool calls) and simulate what your
-  app sends.
-- **Problems found and fixed.** The app renders every setting both ways to find crashes. When it can work
-  out a fix, you get a Fix button.
-- **Tested output.** Every change is checked before you copy it: sample conversations are rendered with the
-  old and new template, and you see exactly what changed and what didn't.
-- **LM Studio integration** (desktop app). Pick any model you've downloaded, edit its template, and apply it
-  straight to LM Studio's settings for that model. Your other settings are kept and the old file is backed
-  up. One click restores the model's own template.
-- **Plain-English help from AI (optional).** Your local model writes labels and descriptions for settings
-  the app doesn't recognize, and summarizes what each named mode does. When the local model's answer isn't
-  usable, a frontier API takes over (Claude, OpenAI, Gemini or any OpenAI-compatible service). AI only
-  explains things. Every change the app makes is computed and tested by the engine itself.
+- **Pick a model by name.** Search Hugging Face, paste a link, or choose a model you have in LM Studio.
+  The template is pulled from the model's own repo, so it's always the original, pinned to the exact
+  version.
+- **Settings sorted into categories:** Thinking, Personality & modes, Instructions, Tools, Pictures &
+  video, Conversation memory and Other. Each uses the control that fits: toggles, sliders, choice cards
+  and text boxes.
+- **Easy and Advanced.** Easy explains every setting in plain words: what it is, and how changing it
+  should change the model. Advanced shows the same screen with the real names and terminology. Every
+  setting has an ⓘ you can hover for the explanation, with a link to the other mode's version. Switching
+  modes never loses your changes.
+- **Default tags** mark the model maker's original value on every control, with one-click reset.
+- **Problems found and fixed.** If a setting makes the model fail (like turning thinking off on some
+  fine-tunes), the app tells you in plain words and offers a **Fix it** button.
+- **Tested automatically.** Every change is checked in the background; you just see "Tested: everything
+  still works".
+- **Your files are safe.** The original is never touched. A backup is saved to the app's data folder the
+  moment a template loads. *Save* writes the new template wherever you choose. Desktop users can also
+  apply it straight to LM Studio (LM Studio's own settings file is backed up first).
+- **Plain-English help from AI (optional).** For unusual settings, like a model's custom modes, your local
+  AI writes the descriptions once per model, with a frontier API as the fallback. AI only explains; every
+  change is made and tested by the app itself.
 
-## Who it's for
-
-People who run models locally with LM Studio, llama.cpp, Ollama, Jan and similar tools, and want to change
-how a model behaves without reading Jinja.
+The only code you ever see is the template that came in and the one that goes out, on the *Templates*
+page. See [docs/DESIGN.md](docs/DESIGN.md) for the full design rules.
 
 ## Getting it
 
-Download the installer from [Releases](https://github.com/Jacid23/Easy-Chat-Template/releases) when one is
-published, or build it yourself (see below).
+Download the installer for Windows, macOS or Linux from
+[Releases](https://github.com/Jacid23/Easy-Chat-Template/releases), or build it yourself (see below).
 
-There's also a browser version (`npm run dev`) with everything except LM Studio access. A web page can't
-read LM Studio's folders, so you paste or open templates by hand.
+There's also a browser version (`npm run dev`). It can do everything except read LM Studio's folders and
+keep backups.
 
 ## How to use it
 
-1. **Load a template.** Paste it, open a `.jinja` / `tokenizer_config.json` / `chat_template.json` file,
-   drop a file on the window, pick an LM Studio model, or try one of the bundled examples.
-2. **Read the left side.** It shows what kind of template this is, any problems found, and every setting
-   with its current default.
-3. **Change things.** Each change becomes the template's new default for when your app doesn't send that
-   setting. LM Studio, for example, doesn't send most of them.
-4. **Check the Preview and Changes tabs.** The verdict at the top of Changes tells you whether anything broke.
-5. **Take it out.** Copy it, save it as `.jinja`, or apply it to LM Studio. In LM Studio you can also paste
-   it under *My Models → model settings → Prompt Template*. For llama.cpp use `--chat-template-file`.
+1. **Pick a model.** Type its name (for example `qwen3 8b`) and choose from the list, paste a Hugging Face
+   link, or click a model under *In LM Studio on this computer*.
+2. **Go through the categories** on the left. Hover ⓘ on anything you're unsure about.
+3. **Change what you want.** A purple *Changed* tag shows what you've touched; reset any setting with one
+   click.
+4. **Check the line at the bottom.** It should say *Tested*.
+5. **Save new template**, **Copy**, or **Apply to LM Studio**. You can also paste it into LM Studio under
+   *My Models → model settings → Prompt Template*, or use it with llama.cpp via `--chat-template-file`.
+
+Gated models (like Llama and Gemma) need you to accept their license on Hugging Face and add a free access
+token under *Settings*.
 
 ## AI settings
 
-Open **AI** in the top bar.
+Open the **⋯ menu → Settings**.
 
-- **Local AI** (tried first): any OpenAI-compatible server. *Find* checks LM Studio (1234), Ollama (11434),
-  llama.cpp (8080) and Jan (1337) on this computer. You can also enter another machine's address. A ~4B
-  instruct model is enough; 1–2B models struggle to read template code. The browser version can only
-  reach a server that allows cross-origin requests (in LM Studio, turn on *Enable CORS* in the server
-  settings). The desktop app doesn't need this.
+- **Local AI** (used first): any OpenAI-compatible server. *Find* checks LM Studio (1234), Ollama (11434),
+  llama.cpp (8080) and Jan (1337) on this computer, or you can enter another machine's address. A ~4B
+  instruct model or larger works well. With a local model set up, descriptions are written automatically
+  when a template loads.
 - **Frontier API** (fallback): Claude, OpenAI, Gemini or another OpenAI-compatible API, with your own key.
-  In the desktop app keys are stored in the system credential store. Claude calls use the Messages API with
-  Anthropic's server-side fallback enabled, so a request that a model's safety classifier declines can be
+  When it's the only AI set up, the app asks before using it. Claude calls use the Messages API with
+  Anthropic's server-side fallback enabled, so a request that a model's safety check declines can be
   retried on a fallback model.
 
-Only template text is sent to AI, never your chats. Nothing is sent until you press an *Explain* or
-*Summarize* button.
+Only template text is sent to AI, never your chats. In the desktop app, keys and tokens are stored in your
+system's credential store.
 
 ## Building from source
 
@@ -83,24 +86,28 @@ npm run tauri dev      # desktop app, development mode
 npm run tauri build    # desktop installer
 ```
 
+Pushing a tag like `v0.2.0` builds installers for all three systems on GitHub and attaches them to a draft
+release.
+
 ## How it works
 
 ```
-packages/core   the engine (TypeScript, no UI): parse, scan, analyze, edit, verify, diff, AI prompts
+packages/core   the engine (TypeScript, no UI)
 app             React + Vite interface, and the Tauri (Rust) desktop shell in app/src-tauri
+docs            design rules
 ```
 
-- Templates are parsed and rendered with [`@huggingface/jinja`](https://github.com/huggingface/huggingface.js/tree/main/packages/jinja),
-  the same Jinja implementation used by Transformers.js.
-- **Finding settings:** the template's syntax tree is scanned for variables it reads but never sets, such as
-  `enable_thinking` and `reasoning_effort`, and for the values it compares them to.
-- **Finding defaults:** instead of guessing from the code, the app renders the template with the setting
-  unset, then with each possible value, and compares the outputs.
-- **Editing:** changes are surgical text edits. The app either replaces an existing default
-  (`x if x is defined else 'a'` or `x | default('a')`), replaces a constant, or adds one line,
-  `{%- set x = x if x is defined else ... -%}`. The rest of the file stays byte-for-byte the same.
-- **Verifying:** the original and edited templates are rendered across 4 conversations × several "what the
-  app sends" variants. Every difference is reported as changed, fixed or broken.
+- **Fetching:** `hf.ts` reads the template from the Hugging Face API (GGUF header metadata) or the repo's
+  template files, pinned to a commit.
+- **Understanding:** the template is parsed with
+  [`@huggingface/jinja`](https://github.com/huggingface/huggingface.js/tree/main/packages/jinja). Its syntax
+  tree is scanned for settings it reads, and defaults are found by rendering the template with each value
+  and comparing the results, not by guessing.
+- **Presenting:** `present.ts` sorts everything into categories, chooses a control for each, and attaches
+  the Easy and Advanced wording from `known.ts` (or from AI for unusual names).
+- **Editing:** changes are surgical text edits, so the rest of the file stays byte-for-byte the same.
+- **Testing:** the original and new templates are rendered across sample conversations, with thinking sent
+  on, off and not at all, and every difference is classified as changed, fixed or broken.
 
 The engine (`@ect/core`) has no UI dependencies, so other apps can embed it.
 
@@ -108,14 +115,15 @@ The engine (`@ect/core`) has no UI dependencies, so other apps can embed it.
 
 **Jacid23 — the visionary.** The idea, the push and the direction are Jacid23's. A 244 KB chat template that
 made a jaw hit the floor became the spark: people deserved a translator, not just an explanation. Jacid23
-set the rules: real controls, a rendered copy-paste result, built for people who run local AI, local AI first with
-a frontier fallback, and shareable as its own app.
+set the rules: a real settings screen anyone can use, Easy and Advanced explanations for every setting,
+default tags, templates pulled straight from the source, backups before anything changes, code only at the
+two ends, local AI first with a frontier fallback, and shareable as its own app.
 
 **Claude — the creator.** Designed and wrote the code: the engine, the interface, the desktop shell and
 these docs. Built by Anthropic's Claude (Opus 5.5) in Claude Code, working from Jacid23's direction.
 
-Example templates in `packages/core/fixtures` are copied unchanged from their public model repositories,
-all under Apache-2.0. See [SOURCES.md](packages/core/fixtures/SOURCES.md).
+Test templates in `packages/core/fixtures` are copied unchanged from their public model repositories, all
+under Apache-2.0. See [SOURCES.md](packages/core/fixtures/SOURCES.md).
 
 ## License
 

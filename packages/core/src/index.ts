@@ -9,3 +9,5 @@ export * from "./verify";
 export * from "./diff";
 export * from "./ai";
 export * from "./lmstudio";
+export * from "./present";
+export * from "./hf";

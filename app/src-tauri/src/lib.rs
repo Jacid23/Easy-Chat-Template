@@ -24,12 +24,6 @@ fn home_dir() -> Result<PathBuf, String> {
 // ------------------------------------------------------------------ files
 
 #[tauri::command]
-fn read_text_file(path: String) -> Result<String, String> {
-    let bytes = fs::read(&path).map_err(err)?;
-    String::from_utf8(bytes).map_err(|_| "That file isn't UTF-8 text".to_string())
-}
-
-#[tauri::command]
 fn write_text_file(path: String, text: String) -> Result<(), String> {
     fs::write(path, text).map_err(err)
 }
@@ -194,6 +188,53 @@ async fn http_request(
     Ok(HttpResponse { status, body })
 }
 
+// ------------------------------------------------------------------ backups (AppData)
+
+fn backups_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    let dir = app.path().app_data_dir().map_err(err)?.join("backups");
+    fs::create_dir_all(&dir).map_err(err)?;
+    Ok(dir)
+}
+
+/// Keeps a file name to one plain segment: no folders, no characters Windows rejects.
+fn plain_file_name(name: &str) -> String {
+    let cleaned: String = name
+        .chars()
+        .map(|c| if c.is_control() || "<>:\"/\\|?*".contains(c) { '_' } else { c })
+        .collect();
+    let trimmed = cleaned.trim().trim_matches('.').to_string();
+    if trimmed.is_empty() { "template".to_string() } else { trimmed.chars().take(150).collect() }
+}
+
+/// Saves the untouched original template (and where it came from) before any change is made.
+#[tauri::command]
+fn backup_save(app: tauri::AppHandle, base_name: String, template: String, source_json: String) -> Result<String, String> {
+    let dir = backups_dir(&app)?;
+    let base = plain_file_name(&base_name);
+    let mut path = dir.join(format!("{base}.jinja"));
+    let mut n = 2;
+    while path.exists() {
+        path = dir.join(format!("{base} ({n}).jinja"));
+        n += 1;
+    }
+    fs::write(&path, template).map_err(err)?;
+    fs::write(path.with_extension("source.json"), source_json).map_err(err)?;
+    Ok(path.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+fn open_backups_folder(app: tauri::AppHandle) -> Result<(), String> {
+    let dir = backups_dir(&app)?;
+    #[cfg(target_os = "windows")]
+    let program = "explorer";
+    #[cfg(target_os = "macos")]
+    let program = "open";
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let program = "xdg-open";
+    std::process::Command::new(program).arg(&dir).spawn().map_err(err)?;
+    Ok(())
+}
+
 // ------------------------------------------------------------------ settings & secrets
 
 fn settings_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
@@ -240,8 +281,9 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
-            read_text_file,
             write_text_file,
+            backup_save,
+            open_backups_folder,
             lmstudio_read,
             lmstudio_write_override,
             http_request,
@@ -256,7 +298,14 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::safe_relative;
+    use super::{plain_file_name, safe_relative};
+
+    #[test]
+    fn backup_names_stay_in_the_backups_folder() {
+        assert_eq!(plain_file_name("Qwen/Qwen3-8B 2026-12-09 14-32"), "Qwen_Qwen3-8B 2026-12-09 14-32");
+        assert_eq!(plain_file_name("../.."), "_");
+        assert_eq!(plain_file_name("  "), "template");
+    }
 
     #[test]
     fn rejects_paths_that_leave_the_folder() {

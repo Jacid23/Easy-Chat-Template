@@ -38,3 +38,5 @@ function call<T>(req: Body<WorkerRequest>): Promise<T> {
 
 export const analyzeAsync = (source: string, family?: Family) => call<Analysis>({ type: "analyze", source, family });
 export const editAsync = (source: string, edits: Edit[], family: Family) => call<EditResult>({ type: "verify", source, edits, family });
+export const injectAsync = (source: string, family: Family, setting: string, options: string[], baseline: string | null) =>
+  call<Record<string, string>>({ type: "inject", source, family, setting, options, baseline });

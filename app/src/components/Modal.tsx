@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import { Icon } from "../icons";
 
 export function Modal(props: { title: string; onClose: () => void; children: React.ReactNode; footer?: React.ReactNode }) {
   const { title, onClose, children, footer } = props;
@@ -6,7 +7,7 @@ export function Modal(props: { title: string; onClose: () => void; children: Rea
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
     window.addEventListener("keydown", onKey);
-    ref.current?.querySelector<HTMLElement>("input, select, button")?.focus();
+    ref.current?.querySelector<HTMLElement>(".mbody input, .mbody select, .mbody button")?.focus();
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
   return (
@@ -14,9 +15,11 @@ export function Modal(props: { title: string; onClose: () => void; children: Rea
       <div className="modal" role="dialog" aria-modal="true" aria-label={title} ref={ref}>
         <header>
           <h2>{title}</h2>
-          <button className="btn ghost small" onClick={onClose} aria-label="Close">✕</button>
+          <button className="btn subtle icon-only" onClick={onClose} aria-label="Close">
+            <Icon name="close" />
+          </button>
         </header>
-        <div className="body">{children}</div>
+        <div className="mbody">{children}</div>
         {footer && <footer>{footer}</footer>}
       </div>
     </div>

@@ -133,7 +133,7 @@ function firstError(c: Compiled, family: Family, settings: Record<string, unknow
   return null;
 }
 
-function snippetFor(source: string, name: string, maxChars = 2500): string {
+export function snippetFor(source: string, name: string, maxChars = 2500): string {
   const lines = source.split("\n");
   const re = new RegExp(String.raw`\b_?${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\b`);
   const keep = new Set<number>();

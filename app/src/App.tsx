@@ -1,142 +1,190 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
-  clearOverrideTemplate, describeOption, describeSetting, detectFamily, explainProblem, writeOverrideTemplate,
-  type Analysis, type Edit, type Family, type TieredResult,
+  clearOverrideTemplate, detectFamily, fetchTemplate, HfError, makeEdit, parseModelRef, present, snippetFor, verdict, writeOverrideTemplate,
+  type Analysis, type CategoryId, type Edit, type EditValue, type Family, type FetchedTemplate, type Item, type Mode,
 } from "@ect/core";
-import { DEFAULT_AI, frontierClient, localClient, type AiSettings } from "./ai-clients";
-import { hashText, type AiHelpers } from "./ai-helpers";
+import { DEFAULT_AI, type AiSettings } from "./ai-clients";
+import { useDescriber } from "./describer";
 import { analyzeAsync, editAsync, type EditResult } from "./engine-client";
-import { EXAMPLES } from "./examples";
+import { Icon } from "./icons";
 import { extractTemplate } from "./loader";
-import { copyText, isDesktop, loadSettings, openTextFile, saveSettings, saveTextFile, writeLmStudioOverride } from "./platform";
-import { Changes } from "./components/Changes";
-import { Controls } from "./components/Controls";
-import { LmStudioPicker, type PickedModel } from "./components/LmStudioPicker";
-import { Output } from "./components/Output";
-import { Preview } from "./components/Preview";
+import { backupOriginal, copyText, getSecret, isDesktop, openBackupsFolder, saveTextFile, writeLmStudioOverride } from "./platform";
+import { DEFAULT_SETTINGS, HF_TOKEN, hashText, hfGet, loadAppSettings, storeAppSettings, type AppSettings } from "./store";
+import { ItemRow } from "./components/ItemRow";
 import { SettingsDialog } from "./components/SettingsDialog";
+import { StartScreen, type LocalModel } from "./components/StartScreen";
+import { TemplatesView } from "./components/TemplatesView";
+
+type Origin =
+  | { kind: "hf"; repo: string; sha: string; file: FetchedTemplate["source"]; templateName?: string }
+  | { kind: "local-file"; path: string }
+  | { kind: "pasted" };
 
 interface Doc {
   template: string;
-  origin: string;
-  /** Set when the template came from an LM Studio model. */
-  model?: PickedModel;
+  family: Family;
+  origin: Origin;
+  /** Display name, e.g. "Qwen/Qwen3-8B". */
+  name: string;
+  local?: LocalModel;
 }
 
-type Tab = "preview" | "changes" | "output";
+type Page = CategoryId | "templates";
+
+const CATEGORY_ICON: Record<CategoryId, string> = {
+  thinking: "thinking", modes: "modes", instructions: "instructions", tools: "tools", images: "images", history: "history", other: "other",
+};
+
+function stamp(d = new Date()) {
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}-${p(d.getMinutes())}-${p(d.getSeconds())}`;
+}
 
 export function App() {
+  const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [doc, setDoc] = useState<Doc | null>(null);
-  const [analysis, setAnalysis] = useState<Analysis | null>(null);
-  const [analyzing, setAnalyzing] = useState(false);
+  const [busy, setBusy] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [analysis, setAnalysis] = useState<Analysis | null>(null);
   const [edits, setEdits] = useState<Record<string, Edit>>({});
   const [result, setResult] = useState<EditResult | null>(null);
   const [testing, setTesting] = useState(false);
-  const [tab, setTab] = useState<Tab>("preview");
-  const [dialog, setDialog] = useState<"lmstudio" | "settings" | null>(null);
-  const [aiSettings, setAiSettings] = useState<AiSettings>(DEFAULT_AI);
+  const [page, setPage] = useState<Page>("thinking");
+  const [dialog, setDialog] = useState<"settings" | null>(null);
+  const [menu, setMenu] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
-  const aiCache = useRef(new Map<string, TieredResult<unknown>>());
+  const mode = settings.mode;
 
   useEffect(() => {
-    loadSettings<AiSettings>(DEFAULT_AI).then(setAiSettings);
+    loadAppSettings().then(setSettings);
+  }, []);
+  const updateSettings = useCallback((patch: Partial<AppSettings>) => {
+    setSettings((s) => {
+      const next = { ...s, ...patch };
+      void storeAppSettings(next);
+      return next;
+    });
   }, []);
 
   const notify = useCallback((msg: string) => {
     setToast(msg);
-    window.setTimeout(() => setToast((t) => (t === msg ? null : t)), 3500);
+    window.setTimeout(() => setToast((t) => (t === msg ? null : t)), 4000);
   }, []);
 
-  // ---------------------------------------------------------------- loading
+  // ---------------------------------------------------------------- opening a model
 
-  const family: Family | undefined = useMemo(() => {
-    if (!doc) return undefined;
-    const base = detectFamily(doc.template);
-    const m = doc.model?.model;
-    return m ? { ...base, bosToken: m.bosToken ?? base.bosToken, eosToken: m.eosToken ?? base.eosToken } : base;
-  }, [doc]);
+  const startDoc = useCallback(
+    async (next: Doc) => {
+      setDoc(next);
+      setEdits({});
+      setResult(null);
+      setAnalysis(null);
+      setLoadError(null);
+      setBusy(null);
+      // Back up the untouched original before anything can change.
+      try {
+        const where = await backupOriginal(`${next.name.replace("/", " ")} ${stamp()}`, next.template, {
+          model: next.name,
+          origin: next.origin,
+          savedAt: new Date().toISOString(),
+          app: "Easy Chat Template",
+        });
+        if (where) notify("Original backed up.");
+      } catch (e) {
+        notify(`Couldn't back up the original: ${e instanceof Error ? e.message : String(e)}`);
+      }
+    },
+    [notify],
+  );
 
-  const open = useCallback((next: Doc) => {
-    setDoc(next);
-    setEdits({});
-    setResult(null);
-    setAnalysis(null);
-    setLoadError(null);
-    setTab("preview");
-  }, []);
+  const familyFor = (template: string, bos?: string | null, eos?: string | null): Family => {
+    const f = detectFamily(template);
+    return { ...f, bosToken: bos ?? f.bosToken, eosToken: eos ?? f.eosToken };
+  };
+
+  const openRepo = useCallback(
+    async (input: string, local?: LocalModel) => {
+      const ref = parseModelRef(input);
+      if (!ref) {
+        setLoadError("Type a model name and pick it from the list, or paste a link like huggingface.co/Qwen/Qwen3-8B.");
+        return;
+      }
+      setLoadError(null);
+      setBusy(`Getting the original template for ${ref.repo} from Hugging Face…`);
+      try {
+        const token = await getSecret(HF_TOKEN).catch(() => null);
+        const t = await fetchTemplate(ref, hfGet, token);
+        updateSettings({ recent: [t.repo, ...settings.recent.filter((r) => r !== t.repo)].slice(0, 8) });
+        await startDoc({
+          template: t.template,
+          family: familyFor(t.template, t.bosToken, t.eosToken),
+          origin: { kind: "hf", repo: t.repo, sha: t.sha, file: t.source, templateName: t.templateName },
+          name: t.repo,
+          local,
+        });
+        if (t.otherTemplates.length) notify(`This model also has: ${t.otherTemplates.join(", ")}. Showing the default one.`);
+      } catch (e) {
+        if (local?.model.embeddedTemplate && e instanceof HfError && e.code !== "gated") {
+          await startDoc({
+            template: local.model.embeddedTemplate,
+            family: familyFor(local.model.embeddedTemplate, local.model.bosToken, local.model.eosToken),
+            origin: { kind: "local-file", path: local.model.relPath },
+            name: local.repo ?? local.model.name,
+            local,
+          });
+          notify("Hugging Face wasn't reachable, so this uses the template inside the model file on this computer.");
+          return;
+        }
+        setBusy(null);
+        setLoadError(e instanceof Error ? e.message : String(e));
+      }
+    },
+    [startDoc, notify, updateSettings, settings.recent],
+  );
+
+  const openLocal = (m: LocalModel) => {
+    if (m.repo) void openRepo(m.repo, m);
+    else if (m.model.embeddedTemplate) {
+      void startDoc({
+        template: m.model.embeddedTemplate,
+        family: familyFor(m.model.embeddedTemplate, m.model.bosToken, m.model.eosToken),
+        origin: { kind: "local-file", path: m.model.relPath },
+        name: m.model.name,
+        local: m,
+      });
+    } else setLoadError("That model file doesn't include a chat template.");
+  };
+
+  const openPasted = (text: string) => {
+    const t = extractTemplate(text, "Pasted template").template;
+    void startDoc({ template: t, family: familyFor(t), origin: { kind: "pasted" }, name: "Pasted template" });
+  };
+
+  // ---------------------------------------------------------------- analysis and edits
 
   useEffect(() => {
     if (!doc) return;
     let live = true;
-    setAnalyzing(true);
-    analyzeAsync(doc.template, family)
+    analyzeAsync(doc.template, doc.family)
       .then((a) => live && setAnalysis(a))
-      .catch((e) => live && setLoadError(e instanceof Error ? e.message : String(e)))
-      .finally(() => live && setAnalyzing(false));
+      .catch((e) => live && setLoadError(e instanceof Error ? e.message : String(e)));
     return () => {
       live = false;
     };
-  }, [doc, family]);
+  }, [doc]);
 
-  const loadText = useCallback(
-    (text: string, origin: string) => {
-      if (!text.trim()) return;
-      open(extractTemplate(text, origin));
-    },
-    [open],
-  );
+  const presentation = useMemo(() => (analysis && doc ? present(analysis, (n) => snippetFor(doc.template, n)) : null), [analysis, doc]);
 
-  const onOpenFile = async () => {
-    try {
-      const f = await openTextFile();
-      if (f) loadText(f.text, f.name);
-    } catch (e) {
-      notify(e instanceof Error ? e.message : String(e));
-    }
-  };
-
-  const onPickModel = (p: PickedModel) => {
-    setDialog(null);
-    const tpl = p.overrideTemplate ?? p.model.embeddedTemplate;
-    if (!tpl) {
-      notify("That model file doesn't include a chat template.");
-      return;
-    }
-    open({
-      template: tpl,
-      origin: p.overrideTemplate ? `${p.model.name} — your template in LM Studio` : `${p.model.name} — built-in template`,
-      model: p,
-    });
-  };
-
-  // Drop a file anywhere in the window.
   useEffect(() => {
-    const over = (e: DragEvent) => e.preventDefault();
-    const drop = async (e: DragEvent) => {
-      e.preventDefault();
-      const f = e.dataTransfer?.files?.[0];
-      if (f) loadText(await f.text(), f.name);
-      else {
-        const t = e.dataTransfer?.getData("text/plain");
-        if (t) loadText(t, "Dropped text");
-      }
-    };
-    window.addEventListener("dragover", over);
-    window.addEventListener("drop", drop);
-    return () => {
-      window.removeEventListener("dragover", over);
-      window.removeEventListener("drop", drop);
-    };
-  }, [loadText]);
-
-  // ---------------------------------------------------------------- edits → new template, tested
+    if (presentation) setPage(presentation.categories[0]?.info.id ?? "templates");
+  }, [presentation]);
 
   const editList = useMemo(() => Object.values(edits), [edits]);
   useEffect(() => {
     if (!doc || !analysis) return;
     if (editList.length === 0) {
       setResult(null);
+      setTesting(false);
       return;
     }
     let live = true;
@@ -146,81 +194,77 @@ export function App() {
         .then((r) => live && setResult(r))
         .catch((e) => live && notify(e instanceof Error ? e.message : String(e)))
         .finally(() => live && setTesting(false));
-    }, 200);
+    }, 250);
     return () => {
       live = false;
       window.clearTimeout(timer);
     };
   }, [doc, analysis, editList, notify]);
 
-  const setEdit = useCallback((key: string, edit: Edit | null) => {
+  const setItem = useCallback((item: Item, value: EditValue | undefined) => {
     setEdits((prev) => {
       const next = { ...prev };
-      if (edit) next[key] = edit;
-      else delete next[key];
+      if (value === undefined) delete next[item.key];
+      else next[item.key] = makeEdit(item.target, value);
       return next;
     });
   }, []);
 
-  const edited = result?.edited ?? doc?.template ?? "";
-  const notFound = result?.applied.filter((a) => a.method === "not-found") ?? [];
-
-  // ---------------------------------------------------------------- AI
-
-  const templateKey = useMemo(() => (doc ? hashText(doc.template) : ""), [doc]);
-  const aiAvailable = Boolean(
-    (aiSettings.local.enabled && aiSettings.local.model) || (aiSettings.frontier.provider !== "none" && aiSettings.frontier.model),
-  );
-
-  const ai: AiHelpers = useMemo(() => {
-    const cache = aiCache.current;
-    const run = async <T,>(key: string, fn: (l: ReturnType<typeof localClient>, f: Awaited<ReturnType<typeof frontierClient>>) => Promise<TieredResult<T>>) => {
-      const l = localClient(aiSettings);
-      const f = await frontierClient(aiSettings);
-      if (!l && !f) throw new Error("No AI is set up yet, or the frontier API key is missing. Open AI settings.");
-      const r = await fn(l, f);
-      cache.set(key, r);
-      return r;
-    };
-    return {
-      available: aiAvailable,
-      openSettings: () => setDialog("settings"),
-      cached: <T,>(key: string) => cache.get(key) as TieredResult<T> | undefined,
-      describeSetting: (name, snippet) => run(`${templateKey}:setting:${name}`, (l, f) => describeSetting({ name, snippet }, l, f)),
-      describeOption: (setting, option, injected) =>
-        run(`${templateKey}:option:${setting}:${option}`, (l, f) => describeOption({ setting, option, injected }, l, f)),
-      explainProblem: (id, title, detail, snippet) => run(`${templateKey}:problem:${id}`, (l, f) => explainProblem({ title, detail, snippet }, l, f)),
-    };
-  }, [aiSettings, aiAvailable, templateKey]);
-
-  // ---------------------------------------------------------------- output actions
-
-  const baseName = (doc?.model?.model.relPath.split("/").pop()?.replace(/\.gguf$/i, "") ?? "chat_template").replace(/[^\w.-]+/g, "_");
-
-  const onCopy = async () => {
-    await copyText(edited);
-    notify("Template copied.");
+  const valueOf = (item: Item): EditValue | undefined => {
+    const e = edits[item.key];
+    return e ? (e.value as EditValue) : item.defaultValue;
   };
+
+  const fixApplied = (fixEdits: Edit[]) => fixEdits.every((e) => {
+    const key = e.kind === "default" ? `default:${e.name}` : e.kind === "constant" ? `constant:${e.name}` : `literal:${e.start}`;
+    return JSON.stringify(edits[key]) === JSON.stringify(e);
+  });
+  const applyFix = (fixEdits: Edit[], on: boolean) =>
+    setEdits((prev) => {
+      const next = { ...prev };
+      for (const e of fixEdits) {
+        const key = e.kind === "default" ? `default:${e.name}` : e.kind === "constant" ? `constant:${e.name}` : `literal:${e.start}`;
+        if (on) next[key] = e;
+        else delete next[key];
+      }
+      return next;
+    });
+
+  const edited = result?.edited ?? doc?.template ?? "";
+  const changeCount = editList.length;
+  const v = testing ? null : verdict(result?.report ?? null, mode);
+
+  // ---------------------------------------------------------------- AI descriptions
+
+  const templateKey = useMemo(() => (doc ? hashText(doc.template) : null), [doc]);
+  const describer = useDescriber({ templateKey, presentation, source: doc?.template ?? "", family: analysis?.family ?? null, ai: settings.ai });
+
+  // ---------------------------------------------------------------- output
+
+  const shortName = (doc?.name.split("/").pop() ?? "chat_template").replace(/[^\w.() -]+/g, "_");
   const onSave = async () => {
     try {
-      const p = await saveTextFile(`${baseName}.jinja`, edited);
+      const p = await saveTextFile(`${shortName} (new).jinja`, edited);
       if (p) notify(`Saved ${p}`);
     } catch (e) {
       notify(e instanceof Error ? e.message : String(e));
     }
   };
-
+  const onCopy = async (text = edited) => {
+    await copyText(text);
+    notify("Copied.");
+  };
   const applyToLmStudio = async (restore: boolean) => {
-    const p = doc?.model;
-    if (!p) return;
+    const local = doc?.local;
+    if (!local) return;
     try {
-      const json = restore ? clearOverrideTemplate(p.overrideJson ?? "{}") : writeOverrideTemplate(p.overrideJson, edited);
-      const backup = await writeLmStudioOverride(p.model.relPath, json);
-      const updated: PickedModel = { ...p, overrideJson: json, overrideTemplate: restore ? null : edited };
-      setDoc((d) => (d ? { ...d, model: updated } : d));
+      const json = restore ? clearOverrideTemplate(local.overrideJson ?? "{}") : writeOverrideTemplate(local.overrideJson, edited);
+      const backup = await writeLmStudioOverride(local.model.relPath, json);
+      const updated: LocalModel = { ...local, overrideJson: json, overrideTemplate: restore ? null : edited };
+      setDoc((d) => (d ? { ...d, local: updated } : d));
       notify(
-        (restore ? "LM Studio will use the model's own template again." : "Saved to LM Studio. Reload the model there to use it.") +
-          (backup ? " The old settings file was backed up." : ""),
+        (restore ? "LM Studio will use the model's own template again." : "Applied to LM Studio. Reload the model there to use it.") +
+          (backup ? " LM Studio's previous settings file was backed up." : ""),
       );
     } catch (e) {
       notify(e instanceof Error ? e.message : String(e));
@@ -229,179 +273,217 @@ export function App() {
 
   // ---------------------------------------------------------------- render
 
-  const changeCount = editList.length;
+  const originText = doc
+    ? doc.origin.kind === "hf"
+      ? `${mode === "easy" ? "From Hugging Face" : `${doc.origin.file}${doc.origin.templateName ? ` [${doc.origin.templateName}]` : ""}`} · version ${doc.origin.sha.slice(0, 7)}`
+      : doc.origin.kind === "local-file"
+        ? "From the model file on this computer"
+        : "Pasted"
+    : "";
+
+  const currentCategory = presentation?.categories.find((c) => c.info.id === page);
+
   return (
-    <div className="app">
+    <div className="app" onClick={() => menu && setMenu(false)}>
       <header className="topbar">
         <div className="brand">
           <img src="./icon.svg" alt="" />
           Easy Chat Template
         </div>
-        <div className="source-name" title={doc?.origin}>
+        <div className="model-chip">
           {doc && (
             <>
-              <b>{doc.origin}</b>
-              {analyzing && <span> · reading…</span>}
+              <b title={doc.name}>{doc.name}</b>
+              <span className="meta">{originText}</span>
             </>
           )}
         </div>
-        <div className="toolbar">
-          {doc && <button className="btn ghost" onClick={() => setDoc(null)}>Start over</button>}
-          <button className="btn" onClick={onOpenFile}>Open file…</button>
-          {isDesktop && <button className="btn" onClick={() => setDialog("lmstudio")}>LM Studio models</button>}
-          <button className="btn" onClick={() => setDialog("settings")} aria-label="AI settings">
-            AI{aiAvailable ? " ✓" : ""}
+        {doc && describer.progress && (
+          <div className="ai-progress" role="status">
+            <span className="spinner" /> Writing descriptions {describer.progress.done}/{describer.progress.total}
+          </div>
+        )}
+        {doc && describer.askToStart && !describer.progress && (
+          <button className="btn small" onClick={describer.start}>
+            <Icon name="sparkle" /> Describe unusual settings with {describer.askToStart}
           </button>
+        )}
+        {doc && describer.needsSetup && (
+          <button className="btn small subtle" onClick={() => setDialog("settings")} title="Some settings need AI to explain them in plain words">
+            <Icon name="sparkle" /> Set up AI for descriptions
+          </button>
+        )}
+        <div className="mode-switch" role="group" aria-label="Explanation style">
+          {(["easy", "advanced"] as Mode[]).map((m) => (
+            <button key={m} aria-pressed={mode === m} onClick={() => updateSettings({ mode: m })}>
+              {m === "easy" ? "Easy" : "Advanced"}
+            </button>
+          ))}
+        </div>
+        <div className="menu-wrap">
+          <button
+            className="btn subtle icon-only"
+            aria-label="Menu"
+            aria-expanded={menu}
+            onClick={(e) => {
+              e.stopPropagation();
+              setMenu(!menu);
+            }}
+          >
+            <Icon name="menu" />
+          </button>
+          {menu && (
+            <div className="menu" role="menu">
+              {doc && (
+                <button role="menuitem" onClick={() => { setDoc(null); setAnalysis(null); setBusy(null); }}>
+                  <Icon name="back" /> Choose another model
+                </button>
+              )}
+              <button role="menuitem" onClick={() => setDialog("settings")}>
+                <Icon name="sparkle" /> Settings
+              </button>
+              {isDesktop && (
+                <button role="menuitem" onClick={() => void openBackupsFolder()}>
+                  <Icon name="folder" /> Open backups folder
+                </button>
+              )}
+              {doc?.local?.overrideTemplate && isDesktop && (
+                <button role="menuitem" onClick={() => void applyToLmStudio(true)}>
+                  <Icon name="undo" /> Put LM Studio back to the original
+                </button>
+              )}
+            </div>
+          )}
         </div>
       </header>
 
       {!doc ? (
-        <StartScreen onText={loadText} onOpenFile={onOpenFile} onLmStudio={() => setDialog("lmstudio")} />
-      ) : loadError ? (
-        <div className="empty"><div className="error-box">Couldn't read this template: {loadError}</div></div>
-      ) : !analysis ? (
-        <div className="empty"><p className="muted">Reading the template and testing every setting…</p></div>
-      ) : (
-        <main className="main">
-          <aside className="controls" aria-label="Template settings">
-            {doc.model && doc.model.overrideTemplate && doc.model.model.embeddedTemplate && doc.template !== doc.model.model.embeddedTemplate && (
-              <div className="note info" style={{ marginTop: 0, marginBottom: 12 }}>
-                This is the template you set in LM Studio.{" "}
-                <button className="linkish" onClick={() => open({ template: doc.model!.model.embeddedTemplate!, origin: `${doc.model!.model.name} — built-in template`, model: doc.model })}>
-                  Load the model's built-in one instead
-                </button>
-              </div>
+        <StartScreen recent={settings.recent} busy={busy} error={loadError} onOpen={(i) => void openRepo(i)} onOpenLocal={openLocal} onPaste={openPasted} />
+      ) : !presentation ? (
+        <div className="start">
+          <div className="start-inner">
+            {loadError ? (
+              <div className="error-banner">{loadError}</div>
+            ) : (
+              <div className="busy" role="status"><span className="spinner" /> Reading the template and testing every setting…</div>
             )}
-            <Controls analysis={analysis} family={analysis.family} edits={edits} setEdit={setEdit} ai={ai} templateKey={templateKey} />
-          </aside>
-          <section className="workspace">
-            <div className="tabs" role="tablist">
-              <button className="tab" role="tab" aria-selected={tab === "preview"} onClick={() => setTab("preview")}>Preview</button>
-              <button className="tab" role="tab" aria-selected={tab === "changes"} onClick={() => setTab("changes")}>
-                Changes
-                {changeCount > 0 && (
-                  <span className={`badge ${testing ? "" : result?.report?.ok === false ? "bad" : "good"}`}>
-                    {testing ? "testing" : changeCount}
-                  </span>
-                )}
-              </button>
-              <button className="tab" role="tab" aria-selected={tab === "output"} onClick={() => setTab("output")}>New template</button>
-              <span className="spacer" />
-              {changeCount > 0 && (
-                <button className="btn small ghost" style={{ alignSelf: "center" }} onClick={() => setEdits({})}>Undo all changes</button>
-              )}
-            </div>
-            <div className="tabpanel" role="tabpanel">
-              {notFound.length > 0 && (
-                <div className="note bad" style={{ marginTop: 0, marginBottom: 10 }}>
-                  {notFound.length} change{notFound.length > 1 ? "s" : ""} couldn't be placed in the template and {notFound.length > 1 ? "were" : "was"} skipped.
+          </div>
+        </div>
+      ) : (
+        <div className="body">
+          <nav className="sidebar" aria-label="Categories">
+            {presentation.categories.map((c) => {
+              const changed = c.items.some((i) => edits[i.key]);
+              return (
+                <button key={c.info.id} className="nav-item" aria-current={page === c.info.id ? "page" : undefined} onClick={() => setPage(c.info.id)}>
+                  <Icon name={CATEGORY_ICON[c.info.id]} />
+                  <span className="label">{c.info[mode].title}</span>
+                  {changed ? <span className="dot" title="Changed" /> : <span className="count">{c.items.length}</span>}
+                </button>
+              );
+            })}
+            {presentation.categories.length === 0 && <div className="nav-heading">No settings</div>}
+            <div className="nav-sep" />
+            <button className="nav-item" aria-current={page === "templates" ? "page" : undefined} onClick={() => setPage("templates")}>
+              <Icon name="code" />
+              <span className="label">{mode === "easy" ? "Templates" : "Template source"}</span>
+            </button>
+          </nav>
+
+          <main className="main">
+            <div className="page">
+              {page === "templates" ? (
+                <TemplatesView original={doc.template} edited={edited} changed={changeCount > 0} mode={mode} origin={originText} onCopy={(t) => void onCopy(t)} />
+              ) : (
+                <div className="page-inner">
+                  {presentation.notices.length > 0 && (
+                    <div className="notices">
+                      {presentation.notices.map((n) => {
+                        const done = n.fix ? fixApplied(n.fix.edits) : false;
+                        return (
+                          <div key={n.id} className={`notice ${done ? "done" : n.severity}`} role={n.severity === "error" && !done ? "alert" : undefined}>
+                            <span className="nicon"><Icon name={done ? "check" : n.severity === "info" ? "info" : "alert"} /></span>
+                            <div className="ntext">
+                              <div className="ntitle">{done ? (mode === "easy" ? "Fixed: " : "Fix applied: ") : ""}{n[mode].title}</div>
+                              <div className="ndetail">{n[mode].detail}</div>
+                            </div>
+                            {n.fix && (done ? (
+                              <button className="btn small subtle" onClick={() => applyFix(n.fix!.edits, false)}>Undo</button>
+                            ) : (
+                              <button className="btn small primary" onClick={() => applyFix(n.fix!.edits, true)}>
+                                {mode === "easy" ? "Fix it" : n.fix.advanced}
+                              </button>
+                            ))}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                  {currentCategory && (
+                    <>
+                      <h1>{currentCategory.info[mode].title}</h1>
+                      <p className="blurb">{currentCategory.info[mode].blurb}</p>
+                      <div className="rows">
+                        {currentCategory.items.map((it) => (
+                          <ItemRow
+                            key={it.key}
+                            item={it}
+                            mode={mode}
+                            value={valueOf(it)}
+                            changed={Boolean(edits[it.key])}
+                            onChange={(val) => setItem(it, val)}
+                            ai={describer.settings[it.key]}
+                            aiPending={describer.pending.has(it.key)}
+                            optionDescs={describer.options}
+                            breakFixed={Boolean(presentation.notices.find((n) => n.id === `break-${it.name}` && n.fix && fixApplied(n.fix.edits)))}
+                          />
+                        ))}
+                      </div>
+                    </>
+                  )}
                 </div>
               )}
-              {tab === "preview" && (
-                <Preview analysis={analysis} original={doc.template} edited={edited} family={analysis.family} hasEdits={changeCount > 0} />
-              )}
-              {tab === "changes" && <Changes original={doc.template} edited={edited} report={result?.report ?? null} />}
-              {tab === "output" && (
-                <Output
-                  text={edited}
-                  report={result?.report ?? null}
-                  onCopy={onCopy}
-                  onSave={onSave}
-                  onApply={doc.model && isDesktop ? () => applyToLmStudio(false) : null}
-                  onRestore={doc.model?.overrideTemplate && isDesktop ? () => applyToLmStudio(true) : null}
-                  applyHint={
-                    doc.model
-                      ? "Apply writes this template into the model's settings in LM Studio (other settings are kept, and the old file is backed up)."
-                      : null
-                  }
-                />
-              )}
             </div>
-          </section>
-        </main>
+
+            <div className="actionbar">
+              {testing ? (
+                <div className="verdict idle"><span className="spinner" /> Testing…</div>
+              ) : v ? (
+                <div className={`verdict ${v.ok ? "ok" : "bad"}`} role="status">
+                  <Icon name={v.ok ? "check" : "alert"} /> <span className="vt" title={v.text}>{v.text}</span>
+                </div>
+              ) : (
+                <div className="verdict idle">{mode === "easy" ? "No changes yet." : "No edits."}</div>
+              )}
+              {changeCount > 0 && (
+                <>
+                  <span className="hint">{changeCount} change{changeCount > 1 ? "s" : ""}</span>
+                  <button className="btn subtle small" onClick={() => setEdits({})}><Icon name="undo" /> Undo all</button>
+                </>
+              )}
+              <button className="btn" onClick={() => void onCopy()} disabled={changeCount === 0}><Icon name="copy" /> Copy</button>
+              {doc.local && isDesktop && (
+                <button className="btn" onClick={() => void applyToLmStudio(false)} disabled={changeCount === 0}>Apply to LM Studio</button>
+              )}
+              <button className="btn primary" onClick={() => void onSave()} disabled={changeCount === 0}><Icon name="save" /> Save new template</button>
+            </div>
+          </main>
+        </div>
       )}
 
-      {dialog === "lmstudio" && <LmStudioPicker onPick={onPickModel} onClose={() => setDialog(null)} />}
       {dialog === "settings" && (
         <SettingsDialog
-          value={aiSettings}
+          value={settings.ai ?? DEFAULT_AI}
           onClose={() => setDialog(null)}
-          onSave={async (v) => {
-            setAiSettings(v);
-            await saveSettings(v);
+          onSave={(ai: AiSettings) => {
+            updateSettings({ ai });
             setDialog(null);
-            notify("AI settings saved.");
+            notify("Settings saved.");
           }}
         />
       )}
       {toast && <div className="toast" role="status">{toast}</div>}
-    </div>
-  );
-}
-
-function StartScreen({ onText, onOpenFile, onLmStudio }: { onText: (t: string, origin: string) => void; onOpenFile: () => void; onLmStudio: () => void }) {
-  const [text, setText] = useState("");
-  const [over, setOver] = useState(false);
-  return (
-    <div style={{ overflow: "auto", flex: 1 }}>
-      <div className="empty">
-        <h1>Make a chat template say what you want.</h1>
-        <p className="lead">
-          Paste a model's chat template, open a file, or pick a model from LM Studio. You'll get real switches and menus for
-          everything it can do, a preview of exactly what the model sees, and a fixed copy to paste back.
-        </p>
-        <div
-          className={`dropzone${over ? " over" : ""}`}
-          onDragEnter={() => setOver(true)}
-          onDragLeave={() => setOver(false)}
-          onDrop={() => setOver(false)}
-        >
-          <textarea
-            className="field"
-            placeholder="Paste a chat template here (Jinja), or a tokenizer_config.json — or drop a file anywhere on this window."
-            value={text}
-            onChange={(e) => setText(e.target.value)}
-            onPaste={(e) => {
-              const t = e.clipboardData.getData("text/plain");
-              if (t && !text) {
-                e.preventDefault();
-                onText(t, "Pasted template");
-              }
-            }}
-            aria-label="Chat template text"
-            spellCheck={false}
-          />
-          <div className="row" style={{ marginTop: 10 }}>
-            <button className="btn primary" disabled={!text.trim()} onClick={() => onText(text, "Pasted template")}>Read template</button>
-            <button className="btn" onClick={onOpenFile}>Open file…</button>
-            {isDesktop && <button className="btn" onClick={onLmStudio}>Pick an LM Studio model…</button>}
-          </div>
-        </div>
-
-        <h3 className="section-title" style={{ marginTop: 26 }}>Or try one of these</h3>
-        <div className="examples">
-          {EXAMPLES.map((ex) => (
-            <button key={ex.id} className="example" onClick={async () => onText(await ex.load(), `Example: ${ex.label}`)}>
-              <b>{ex.label}</b>
-              <span>{ex.note}</span>
-            </button>
-          ))}
-        </div>
-
-        <div className="explain">
-          <h3>What's a chat template?</h3>
-          <p style={{ margin: 0 }}>
-            Every local model ships with a small program that turns your conversation into the exact text the model reads: where
-            the system prompt goes, whether it “thinks” first, how tools are described. Apps like LM Studio run it for you, but
-            they show only a few of its settings. This app reads the whole thing and gives you all of them.
-          </p>
-          <h3>Is it safe to change?</h3>
-          <p style={{ margin: 0 }}>
-            Every change is tested before you copy it: the app renders sample conversations with the old and new template and
-            shows you exactly what differs. It never touches the model file itself.
-          </p>
-        </div>
-      </div>
+      {describer.error && doc && <div className="toast" role="alert" style={{ bottom: 130 }}>{describer.error}</div>}
     </div>
   );
 }

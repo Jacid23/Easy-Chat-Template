@@ -3,7 +3,7 @@
  * in a plain browser it falls back to what a web page can do.
  */
 import { invoke } from "@tauri-apps/api/core";
-import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
+import { save as saveDialog } from "@tauri-apps/plugin-dialog";
 
 export const isDesktop = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
@@ -38,34 +38,6 @@ export async function httpRequest(
 
 // ---------------------------------------------------------------- files
 
-export interface OpenedFile {
-  name: string;
-  text: string;
-}
-
-export async function openTextFile(): Promise<OpenedFile | null> {
-  if (isDesktop) {
-    const path = await openDialog({
-      multiple: false,
-      directory: false,
-      filters: [{ name: "Chat templates", extensions: ["jinja", "j2", "json", "txt", "tmpl"] }],
-    });
-    if (!path || Array.isArray(path)) return null;
-    const text = await invoke<string>("read_text_file", { path });
-    return { name: path.split(/[\\/]/).pop() ?? path, text };
-  }
-  return new Promise((resolve) => {
-    const input = document.createElement("input");
-    input.type = "file";
-    input.accept = ".jinja,.j2,.json,.txt,.tmpl";
-    input.onchange = async () => {
-      const f = input.files?.[0];
-      resolve(f ? { name: f.name, text: await f.text() } : null);
-    };
-    input.click();
-  });
-}
-
 export async function saveTextFile(defaultName: string, text: string): Promise<string | null> {
   if (isDesktop) {
     const path = await saveDialog({ defaultPath: defaultName, filters: [{ name: "Jinja template", extensions: ["jinja"] }] });
@@ -84,6 +56,18 @@ export async function saveTextFile(defaultName: string, text: string): Promise<s
 
 export async function copyText(text: string): Promise<void> {
   await navigator.clipboard.writeText(text);
+}
+
+// ---------------------------------------------------------------- backups (AppData, desktop only)
+
+/** Saves the untouched original before anything changes. Returns the backup path, or null in the browser. */
+export async function backupOriginal(baseName: string, template: string, source: unknown): Promise<string | null> {
+  if (!isDesktop) return null;
+  return invoke<string>("backup_save", { baseName, template, sourceJson: JSON.stringify(source, null, 2) });
+}
+
+export async function openBackupsFolder(): Promise<void> {
+  if (isDesktop) await invoke("open_backups_folder");
 }
 
 // ---------------------------------------------------------------- LM Studio

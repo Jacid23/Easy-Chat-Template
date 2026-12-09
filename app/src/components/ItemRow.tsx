@@ -1,0 +1,290 @@
+import { useMemo, useState } from "react";
+import { prettyOption, showValue, type EditValue, type Item, type Mode, type OptionDescription, type SettingDescription, type Voice } from "@ect/core";
+import { Icon } from "../icons";
+import { InfoTip } from "./InfoTip";
+
+export interface RowProps {
+  item: Item;
+  mode: Mode;
+  value: EditValue | undefined;
+  changed: boolean;
+  onChange: (value: EditValue | undefined) => void;
+  /** AI-written descriptions for this item, when it isn't one the app knows. */
+  ai?: SettingDescription;
+  aiPending: boolean;
+  optionDescs: Record<string, OptionDescription>;
+  breakFixed: boolean;
+}
+
+const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+
+export function voices(item: Item, ai?: SettingDescription): { easy: Voice; advanced: Voice } {
+  if (!ai) return { easy: item.easy, advanced: item.advanced };
+  return {
+    easy: { label: item.name ? ai.label : item.easy.label, what: ai.what, effect: ai.effect },
+    advanced: { ...item.advanced, what: item.advanced.what ? `${ai.technical} ${item.advanced.what}` : ai.technical },
+  };
+}
+
+export function ItemRow(p: RowProps) {
+  const { item, mode, value, changed, onChange, ai, aiPending, optionDescs, breakFixed } = p;
+  const v = voices(item, ai);
+  const voice = mode === "easy" ? v.easy : v.advanced;
+  const set = (x: EditValue | undefined) => onChange(x === undefined || same(x, item.defaultValue) ? undefined : x);
+  const c = item.control;
+  const inline = c.type === "toggle" || c.type === "segmented" || c.type === "number";
+
+  const extra = {
+    easy: [
+      item.sentBy ? "Your chat app (like LM Studio) can switch this per chat. This sets what happens when it doesn't." : "",
+      item.noEffect ? "It made no difference in the sample chats, so it may only matter with pictures, tools or long chats." : "",
+    ].filter(Boolean).join(" "),
+    advanced: [item.sentBy ? `Sent by: ${item.sentBy}. Editing changes the template default only.` : "", item.noEffect ? "No render difference across the sample scenarios." : ""]
+      .filter(Boolean)
+      .join(" "),
+  };
+
+  return (
+    <div className={`row${changed ? " changed" : ""}`}>
+      <div className="row-head">
+        <div className="row-text">
+          <div className={`row-title${mode === "advanced" && item.name ? " mono" : ""}`}>
+            <span className="name">{voice.label}</span>
+            <InfoTip mode={mode} easy={v.easy} advanced={v.advanced} extra={extra} pending={aiPending} />
+          </div>
+          {voice.what ? (
+            <div className="row-desc">{voice.what}</div>
+          ) : aiPending ? (
+            <div className="row-desc pending">Writing a plain-English description…</div>
+          ) : null}
+        </div>
+        <div className="row-control">
+          <DefaultTag item={item} mode={mode} changed={changed} onReset={() => onChange(undefined)} />
+          {inline && <InlineControl item={item} mode={mode} value={value} set={set} />}
+        </div>
+      </div>
+      {!inline && (
+        <div className="row-body">
+          <BodyControl item={item} mode={mode} value={value} set={set} optionDescs={optionDescs} />
+        </div>
+      )}
+      {item.breaks.length > 0 && (
+        <div className={`row-note ${breakFixed ? "good" : "bad"}`}>
+          <Icon name={breakFixed ? "check" : "alert"} />
+          <span>
+            {breakFixed
+              ? mode === "easy" ? "This used to make the model fail. Your fix handles it." : `Fixed: ${item.breaks[0].advanced}`
+              : mode === "easy" ? item.breaks[0].easy : item.breaks[0].advanced}
+          </span>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function DefaultTag({ item, mode, changed, onReset }: { item: Item; mode: Mode; changed: boolean; onReset: () => void }) {
+  const isText = item.control.type === "text";
+  if (!changed) return <span className="tag default">Default</span>;
+  return (
+    <>
+      <span className="tag changed">Changed</span>
+      {!isText && <span className="tag">Default: {showValue(item.defaultValue, mode)}</span>}
+      <button className="reset" onClick={onReset} title="Back to default" aria-label="Back to default">
+        <Icon name="reset" />
+      </button>
+    </>
+  );
+}
+
+function InlineControl({ item, mode, value, set }: { item: Item; mode: Mode; value: EditValue | undefined; set: (v: EditValue | undefined) => void }) {
+  const c = item.control;
+  if (c.type === "toggle") {
+    const on = value === true;
+    return (
+      <label className="switch">
+        <span className="state">{mode === "easy" ? (on ? "On" : "Off") : String(on)}</span>
+        <input type="checkbox" role="switch" checked={on} onChange={(e) => set(e.target.checked)} aria-label={item.easy.label} />
+        <span className="track" />
+      </label>
+    );
+  }
+  if (c.type === "segmented") {
+    return (
+      <div className="seg" role="group" aria-label={item.easy.label}>
+        {c.options.map((o) => (
+          <button key={o} aria-pressed={value === o} onClick={() => set(o)} title={o === item.defaultValue ? "Default" : undefined}>
+            {mode === "easy" ? prettyOption(o) : o}
+            {o === item.defaultValue && <span className="def" aria-label="(default)" />}
+          </button>
+        ))}
+      </div>
+    );
+  }
+  // number
+  return (
+    <input
+      className="field num"
+      type="number"
+      aria-label={item.easy.label}
+      value={value === undefined || value === null ? "" : String(value)}
+      onChange={(e) => set(e.target.value === "" ? undefined : Number(e.target.value))}
+    />
+  );
+}
+
+function BodyControl(props: { item: Item; mode: Mode; value: EditValue | undefined; set: (v: EditValue | undefined) => void; optionDescs: Record<string, OptionDescription> }) {
+  const { item, mode, value, set, optionDescs } = props;
+  const c = item.control;
+  switch (c.type) {
+    case "slider": {
+      const idx = Math.max(0, c.stops.indexOf(String(value)));
+      const known = c.stops.includes(String(value));
+      return (
+        <div className="stops">
+          <input
+            type="range"
+            min={0}
+            max={c.stops.length - 1}
+            step={1}
+            value={known ? idx : c.stops.indexOf(String(item.defaultValue)) >= 0 ? c.stops.indexOf(String(item.defaultValue)) : c.stops.length - 1}
+            onChange={(e) => set(c.stops[Number(e.target.value)])}
+            aria-label={item.easy.label}
+            aria-valuetext={String(value)}
+          />
+          <div className="stop-labels" style={{ gridTemplateColumns: `repeat(${c.stops.length}, 1fr)` }}>
+            {c.stops.map((s) => (
+              <span key={s} className={known && s === value ? "on" : undefined}>
+                {mode === "easy" ? prettyOption(s) : s}
+                {s === item.defaultValue && <span className="deflabel">Default</span>}
+              </span>
+            ))}
+          </div>
+          {!known && value !== undefined && (
+            <div className="hint" style={{ marginTop: 6 }}>
+              {mode === "easy" ? `Right now it's set to ${showValue(value, mode)}, which is between these levels.` : `Current value ${String(value)} is numeric; pick a level to replace it.`}
+            </div>
+          )}
+        </div>
+      );
+    }
+    case "range": {
+      const n = typeof value === "number" ? value : Number(value ?? c.min);
+      return (
+        <div className="range-row">
+          <input type="range" min={c.min} max={c.max} step={c.step} value={n} onChange={(e) => set(Number(e.target.value))} aria-label={item.easy.label} />
+          <span className="value">{n}</span>
+        </div>
+      );
+    }
+    case "cards":
+      return <OptionCards groups={c.groups} mode={mode} value={value} defaultValue={item.defaultValue} descs={optionDescs} onPick={set} label={item.easy.label} />;
+    case "checklist": {
+      const cur = Array.isArray(value) ? value : [];
+      return (
+        <div className="checks">
+          {c.options.map((o) => (
+            <label key={o} className="check">
+              <input type="checkbox" checked={cur.includes(o)} onChange={() => set(cur.includes(o) ? cur.filter((x) => x !== o) : [...cur, o])} />
+              {mode === "easy" ? prettyOption(o) : o}
+              {Array.isArray(item.defaultValue) && item.defaultValue.includes(o) && <span className="tag default">Default</span>}
+            </label>
+          ))}
+        </div>
+      );
+    }
+    case "text":
+    default: {
+      const text = value === undefined || value === null ? "" : String(value);
+      return c.type === "text" && c.multiline ? (
+        <textarea className="field" value={text} onChange={(e) => set(e.target.value)} aria-label={item.easy.label} spellCheck />
+      ) : (
+        <input className="field" value={text} onChange={(e) => set(e.target.value)} aria-label={item.easy.label} />
+      );
+    }
+  }
+}
+
+const AI_GROUPS: Record<OptionDescription["category"], string> = {
+  reasoning_style: "Thinking styles",
+  persona: "Personalities",
+  persona_mix: "Mixes",
+  effort_level: "Effort levels",
+  other: "Other modes",
+};
+
+function OptionCards(props: {
+  groups: Array<{ title: string; options: string[] }>;
+  mode: Mode;
+  value: EditValue | undefined;
+  defaultValue: EditValue | undefined;
+  descs: Record<string, OptionDescription>;
+  onPick: (v: string) => void;
+  label: string;
+}) {
+  const { mode, value, defaultValue, descs, onPick, label } = props;
+  const [q, setQ] = useState("");
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const all = useMemo(() => props.groups.flatMap((g) => g.options), [props.groups]);
+
+  // Once AI has described most options, group them by what they are.
+  const groups = useMemo(() => {
+    const described = all.filter((o) => descs[o]).length;
+    if (described < all.length * 0.8 || all.length < 8) return props.groups;
+    const by = new Map<string, string[]>();
+    for (const o of all) {
+      const t = descs[o] ? AI_GROUPS[descs[o].category] : "Other modes";
+      by.set(t, [...(by.get(t) ?? []), o]);
+    }
+    const order = Object.values(AI_GROUPS);
+    return [...by.entries()].sort((a, b) => order.indexOf(a[0]) - order.indexOf(b[0])).map(([title, options]) => ({ title, options }));
+  }, [all, descs, props.groups]);
+
+  const needle = q.trim().toLowerCase();
+  const matches = (o: string) =>
+    !needle || o.toLowerCase().includes(needle) || prettyOption(o).toLowerCase().includes(needle) ||
+    (descs[o]?.label ?? "").toLowerCase().includes(needle) || (descs[o]?.summary ?? "").toLowerCase().includes(needle);
+  const LIMIT = 12;
+
+  return (
+    <div>
+      {all.length > LIMIT && (
+        <div className="cards-toolbar">
+          <input className="field" placeholder={`Search ${all.length} options`} value={q} onChange={(e) => setQ(e.target.value)} aria-label={`Search ${label} options`} />
+          {value !== undefined && (
+            <span className="hint">
+              Selected: <b>{mode === "easy" ? descs[String(value)]?.label ?? prettyOption(String(value)) : String(value)}</b>
+            </span>
+          )}
+        </div>
+      )}
+      {groups.map((g) => {
+        const list = g.options.filter(matches);
+        if (!list.length) return null;
+        const open = expanded[g.title] || needle !== "" || list.length <= LIMIT;
+        const shown = open ? list : list.slice(0, LIMIT);
+        return (
+          <div key={g.title || "all"}>
+            {g.title && groups.length > 1 && <div className="card-group-title">{g.title} · {list.length}</div>}
+            <div className="option-grid" role="group" aria-label={g.title || label}>
+              {shown.map((o) => {
+                const d = descs[o];
+                return (
+                  <button key={o} className="option" aria-pressed={value === o} onClick={() => onPick(o)}>
+                    <span className={`oname${mode === "advanced" ? " mono" : ""}`}>{mode === "easy" ? d?.label ?? prettyOption(o) : o}</span>
+                    {d?.summary && <span className="osum">{d.summary}</span>}
+                    {o === defaultValue && <span className="tag default">Default</span>}
+                  </button>
+                );
+              })}
+            </div>
+            {!open && (
+              <div className="more-row">
+                <button className="link" onClick={() => setExpanded({ ...expanded, [g.title]: true })}>Show all {list.length}</button>
+              </div>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}

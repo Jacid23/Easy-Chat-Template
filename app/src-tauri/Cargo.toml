@@ -1,6 +1,6 @@
 [package]
 name = "easy-chat-template"
-version = "0.1.0"
+version = "0.2.0"
 description = "Turn LLM chat templates into settings you can change"
 edition = "2021"
 license = "MIT"
