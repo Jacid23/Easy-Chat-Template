@@ -2,7 +2,7 @@
  * Turns an Analysis into what the app shows: categories of controls, each described in two voices
  * (Easy and Advanced), plus plain-language notices. No template code appears in any of it.
  */
-import type { Analysis, Problem, Setting } from "./analyze";
+import { fallbackConstants, type Analysis, type Problem, type Setting, type Usage } from "./analyze";
 import type { Edit, EditValue } from "./edit";
 import { CATEGORIES, KNOWN_SETTINGS, THINKING_SWITCHES, guessCategory, prettyName, type CategoryId, type CategoryInfo, type Voice } from "./known";
 import type { VerifyReport } from "./verify";
@@ -127,7 +127,7 @@ function findRange(snippet: string): { min: number; max: number; step: number } 
 
 // ------------------------------------------------------------------ items
 
-function settingItem(s: Setting): Item {
+function settingItem(s: Setting, a?: Analysis): Item {
   const known = KNOWN_SETTINGS[s.name];
   let category: CategoryId = known?.category ?? guessCategory(s.name);
   let easy: Voice = known ? { ...known.easy } : { label: prettyName(s.name), what: "", effect: "" };
@@ -170,6 +170,14 @@ function settingItem(s: Setting): Item {
     };
   }
 
+  // No written description: say what testing showed it does.
+  const u = a?.usage[`default:${s.name}`];
+  if (!known && category !== "modes") {
+    const found = settingVoices(s, u);
+    easy = { ...easy, ...found.easy };
+    advanced = { ...advanced, ...found.advanced };
+  }
+
   const breaks = s.breaks.map((b) => ({
     value: b.value,
     easy: `Setting this to ${showValue(b.value, "easy")} makes the model fail.`,
@@ -193,35 +201,21 @@ function settingItem(s: Setting): Item {
   };
 }
 
-function constantItem(k: Analysis["constants"][number], snippet: string, fallbackFor: string | null): Item {
+function constantItem(a: Analysis, k: Analysis["constants"][number], snippet: string, fallbackFor: string | null): Item {
   const thinkingFallback = fallbackFor !== null && THINKING_SWITCHES.includes(fallbackFor);
   const control: Control =
     k.options.length > 1 ? controlForOptions(k.options)
       : k.valueKind === "number" ? { type: "number" }
         : { type: "text", multiline: String(k.value).length > 60 };
+  const u = a.usage[`constant:${k.name}`];
+  const category: CategoryId = u?.where === "instructions" && !thinkingFallback ? "instructions" : guessCategory(k.name);
   return {
     key: `constant:${k.name}`,
     name: k.name,
-    category: guessCategory(k.name),
+    category,
     control,
     defaultValue: k.value,
-    easy: thinkingFallback
-      ? {
-          label: prettyName(k.name),
-          what: "What the model falls back to when thinking is turned off.",
-          effect: "It needs to be one of the choices below, or turning thinking off makes the model fail. The Fix button picks a safe one.",
-        }
-      : {
-          label: prettyName(k.name),
-          what: "A value set inside this template.",
-          effect: k.options.length > 1 ? "Picking a different one changes what the template does with it." : "Changing it changes the text or behavior the template builds from it.",
-        },
-    advanced: {
-      label: k.name,
-      what: `Top-level constant ({% set ${k.name} = … %})${k.options.length > 1 ? `, one of ${k.options.length} listed values` : ""}.` +
-        (thinkingFallback ? ` Used as the fallback when ${fallbackFor} is false (found by testing).` : ""),
-      effect: k.outsideOptions ? "Its current value is not in the list the template accepts." : "",
-    },
+    ...constantVoices(a, k, thinkingFallback ? fallbackFor : null),
     needsAi: true,
     aiSnippet: snippet,
     noEffect: false,
@@ -316,9 +310,9 @@ function notice(a: Analysis, p: Problem): Notice | null {
 
 export function present(a: Analysis, snippetFor: (name: string) => string = () => ""): Presentation {
   const items: Item[] = [
-    ...a.settings.map(settingItem),
+    ...a.settings.map((s) => settingItem(s, a)),
     ...promptItems(a),
-    ...a.constants.map((k) => constantItem(k, snippetFor(k.name), fallbackSetting(a, k.name))),
+    ...a.constants.map((k) => constantItem(a, k, snippetFor(k.name), fallbackSetting(a, k.name))),
   ];
   // A constant already reachable as a setting, or that only holds a list of names, adds nothing.
   const settingNames = new Set(a.settings.map((s) => s.name));
@@ -333,6 +327,215 @@ export function present(a: Analysis, snippetFor: (name: string) => string = () =
 }
 
 /** The setting whose crash a fix to this constant repairs, if any. */
+// ------------------------------------------------------------------ wording from tested usage
+
+const PLACE_EASY = {
+  instructions: "the model's instructions",
+  reply: "the start of the model's reply",
+  conversation: "the conversation, between messages",
+  pattern: "",
+  unused: "",
+} as const;
+const PLACE_ADV = {
+  instructions: "the preamble before the user turn (system block)",
+  reply: "the generation prompt after the last user turn",
+  conversation: "the message stream between turns",
+  pattern: "",
+  unused: "",
+} as const;
+
+function easyLabelOf(a: Analysis, name: string): string {
+  const s = a.settings.find((x) => x.name === name);
+  if (s && s.kind === "select" && s.options.filter((o) => !isEffortWord(o)).length > 4) return "Mode";
+  return KNOWN_SETTINGS[name]?.easy.label ?? prettyName(name);
+}
+
+function listValues(values: string[], max = 3): string {
+  if (values.length <= max) return values.length === 1 ? values[0] : `${values.slice(0, -1).join(", ")} or ${values[values.length - 1]}`;
+  return `${values.slice(0, max).join(", ")} or ${values.length - max} other${values.length - max > 1 ? "s" : ""}`;
+}
+
+function whenEasy(a: Analysis, when: Usage["when"]): string {
+  return when
+    .map((w) => {
+      const label = easyLabelOf(a, w.setting);
+      if (w.values.length === 1 && typeof w.values[0] === "boolean") return `"${label}" is ${w.values[0] ? "on" : "off"}`;
+      return `"${label}" is set to ${listValues(w.values.map((v) => prettyOption(String(v))))}`;
+    })
+    .join(" and ");
+}
+
+function whenAdv(when: Usage["when"]): string {
+  return when.map((w) => `${w.setting} ∈ {${w.values.slice(0, 6).map((v) => JSON.stringify(v)).join(", ")}${w.values.length > 6 ? ", …" : ""}}`).join(" and ");
+}
+
+function constantVoices(a: Analysis, k: Analysis["constants"][number], thinkingFallbackFor: string | null): { easy: Voice; advanced: Voice } {
+  const label = prettyName(k.name);
+  const decl = `Top-level constant ({% set ${k.name} = … %})`;
+  if (thinkingFallbackFor) {
+    return {
+      easy: {
+        label: "Mode when thinking is off",
+        what: "What the model falls back to when thinking is turned off.",
+        effect: "It needs to be one of the choices below, or turning thinking off makes the model fail. The Fix button picks a safe one.",
+      },
+      advanced: {
+        label: k.name,
+        what: `${decl}, one of ${k.options.length} listed values. Used as the fallback when ${thinkingFallbackFor} is false (found by testing).`,
+        effect: k.outsideOptions ? "Its current value is not in the list the template accepts." : "",
+      },
+    };
+  }
+  // The default for a setting the chat app can send.
+  const owner = a.settings.find((s) => fallbackConstants(a.source, s.name).includes(k.name));
+  if (owner) {
+    const ol = easyLabelOf(a, owner.name);
+    return {
+      easy: {
+        label: `Default ${ol.toLowerCase()}`,
+        what: `The ${ol.toLowerCase()} the model uses when your chat app doesn't choose one.`,
+        effect: `Pick the one you want most chats to use. Your chat app can still choose a different one for a chat.`,
+      },
+      advanced: {
+        label: k.name,
+        what: `${decl}; the fallback for ${owner.name} when it is not passed.`,
+        effect: k.outsideOptions ? "Its current value is not in the list the template accepts." : `Changes the value used when ${owner.name} is undefined.`,
+      },
+    };
+  }
+  const u = a.usage[`constant:${k.name}`];
+  if (u && u.where !== "unused" && u.where !== "pattern") {
+    const cond = u.when.length ? ` when ${whenEasy(a, u.when)}` : "";
+    const label = textLabel(k.name, u) ?? prettyName(k.name);
+    const place = PLACE_EASY[u.where];
+    const easy: Voice =
+      u.where === "reply"
+        ? {
+            label,
+            what: `Text placed at the start of the model's reply${cond}.`,
+            effect: "The model carries on from this text, so editing it changes how its replies begin.",
+          }
+        : {
+            label,
+            what: (u.when.length ? `The text added to ${place}${cond}.` : `Text that's always added to ${place}.`) +
+              (String(k.value).trim() === "" ? " It's empty right now, so nothing extra is added. Write something to add it." : ""),
+            effect: u.when.length
+              ? `Rewrite it to change what the model is told at that setting${u.when.some((w) => w.values.every((v) => typeof v === "string" && isEffortWord(v))) ? ", for example to make it think longer, shorter or in a different style" : ""}. Other settings keep their own text.`
+              : "Rewrite it to change what the model is told in every chat.",
+          };
+    return {
+      easy,
+      advanced: {
+        label: k.name,
+        what: `${decl}. Rendered into ${PLACE_ADV[u.where]}${u.when.length ? ` when ${whenAdv(u.when)}` : " in every tested scenario"} (found by testing).`,
+        effect: "Edits change that rendered text verbatim.",
+      },
+    };
+  }
+  if (u && u.where === "pattern") {
+    return {
+      easy: {
+        label: `Typed code "${String(k.value)}"`,
+        what: `Part of a code the template looks for in your messages (currently "${String(k.value)}"). It's never shown to the model as text.`,
+        effect: "Changing it changes what you have to type in a message to trigger that code. Leave it unless you want a different code.",
+      },
+      advanced: { label: k.name, what: `${decl}. Used as a match pattern (split/startswith/in) on message text; not rendered.`, effect: "" },
+    };
+  }
+  if (u && u.where === "unused") {
+    return {
+      easy: {
+        label,
+        what: "Text this template only uses in situations the sample chats didn't include, like tools, pictures or very long chats.",
+        effect: "Edits only matter in those situations.",
+      },
+      advanced: { label: k.name, what: `${decl}. Not rendered in any tested scenario or setting combination.`, effect: "" },
+    };
+  }
+  return {
+    easy: {
+      label,
+      what: k.options.length > 1
+        ? `One of the template's built-in choices (${listValues(k.options.map(prettyOption))}).`
+        : "A number the template uses internally.",
+      effect: k.options.length > 1
+        ? "The template checks this against its list of choices, so pick one from the list."
+        : "It made no visible difference in the sample chats, so leave it unless you know what it's for.",
+    },
+    advanced: {
+      label: k.name,
+      what: `${decl}${k.options.length > 1 ? `, one of ${k.options.length} listed values` : ""}.`,
+      effect: k.outsideOptions ? "Its current value is not in the list the template accepts." : "",
+    },
+  };
+}
+
+/** "Instructions for Medium" when a text belongs to one choice of a setting. */
+function textLabel(name: string, u: Usage): string | null {
+  if (u.when.length !== 1) return null;
+  const values = u.when[0].values.filter((v): v is string => typeof v === "string");
+  if (!values.length) return null;
+  const suffix = name.toLowerCase().split(/[_-]/).pop() ?? "";
+  const own = values.find((v) => v.toLowerCase() === suffix);
+  const kind = u.where === "reply" ? "Reply opener" : "Instructions";
+  if (own) return `${kind} for ${prettyOption(own)}${values.length > 1 ? ` (+${values.length - 1})` : ""}`;
+  if (values.length <= 2) return `${kind} for ${values.map(prettyOption).join(" and ")}`;
+  return null;
+}
+
+function settingVoices(s: Setting, u: Usage | undefined): { easy: Partial<Voice>; advanced: Partial<Voice> } {
+  if (!u || u.where === "unused") {
+    return {
+      easy: {
+        what: "A setting your chat app can send. It only matters in situations the sample chats didn't include, like tools, pictures or long chats.",
+        effect: "Leave it as is unless you use those features.",
+      },
+      advanced: { what: `Template kwarg (${s.kind}); no render difference across the sample scenarios.`, effect: "" },
+    };
+  }
+  const place = PLACE_EASY[u.where];
+  const added = u.added ? `"${u.added}"` : "";
+  const removed = u.removed ? `"${u.removed}"` : "";
+  if (s.kind === "boolean") {
+    return {
+      easy: {
+        what: added
+          ? `When on, this is added to ${place}: ${added}`
+          : removed ? `When on, this is taken out of ${place}: ${removed}` : `Changes ${place}.`,
+        effect: added
+          ? "Turn it on if you want the model to get that text; off leaves it out."
+          : "Turn it off if you want the model to keep that text.",
+      },
+      advanced: {
+        what: `Boolean kwarg. true vs false changes ${PLACE_ADV[u.where]}${added ? `; true adds ${added}` : ""}${removed ? `; true removes ${removed}` : ""}.`,
+        effect: "",
+      },
+    };
+  }
+  if (s.kind === "text") {
+    return {
+      easy: { what: `Text your chat app can send. It's placed in ${place}.`, effect: "Whatever you write here is what the model reads there." },
+      advanced: { what: `String kwarg, rendered into ${PLACE_ADV[u.where]}.`, effect: "" },
+    };
+  }
+  if (s.kind === "number") {
+    return {
+      easy: {
+        what: `A number that changes ${place}.`,
+        effect: added || removed ? `For example, changing it from the default turned ${removed || "nothing"} into ${added || "nothing"}.` : "",
+      },
+      advanced: { what: `Numeric kwarg affecting ${PLACE_ADV[u.where]}.`, effect: "" },
+    };
+  }
+  return {
+    easy: {
+      what: `Each choice changes ${place}.`,
+      effect: added ? `For example, switching away from the default puts this in: ${added}` : "",
+    },
+    advanced: { what: `Select kwarg with ${s.options.length} values affecting ${PLACE_ADV[u.where]}.`, effect: "" },
+  };
+}
+
 function fallbackSetting(a: Analysis, constant: string): string | null {
   const p = a.problems.find((x) => x.id.startsWith("break-") && x.fix?.edits.some((e) => e.kind === "constant" && e.name === constant));
   return p ? p.id.slice(6) : null;

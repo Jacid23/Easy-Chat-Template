@@ -68,6 +68,26 @@ export interface Problem {
   fix?: { label: string; edits: Edit[] };
 }
 
+/**
+ * Where a value ends up in what the model reads, found by rendering (not guessed).
+ * - instructions: before the user's message (system prompt area)
+ * - reply: after the user's last message (where the model's reply starts)
+ * - conversation: between messages
+ * - pattern: never shown to the model; the template looks for it in messages (a typed code or tag)
+ * - unused: never appeared in the sample chats
+ */
+export type UsagePlace = "instructions" | "reply" | "conversation" | "pattern" | "unused";
+
+export interface Usage {
+  where: UsagePlace;
+  /** Settings that decide whether it shows up, with the values that make it show. Empty = always. */
+  when: Array<{ setting: string; values: SettingValue[] }>;
+  /** For settings: text that appears when it's switched on / changed (shortened). */
+  added?: string;
+  /** For settings: text that disappears when it's switched on / changed (shortened). */
+  removed?: string;
+}
+
 export interface Analysis {
   source: string;
   parseError: string | null;
@@ -78,6 +98,8 @@ export interface Analysis {
   /** Text the template adds when the conversation has no system prompt, in source order. */
   systemPrompt: SystemPromptPart[];
   problems: Problem[];
+  /** What each setting or constant actually does, keyed like presentation items: `constant:x`, `default:x`. */
+  usage: Record<string, Usage>;
   stats: { chars: number; lines: number; macros: number };
 }
 
@@ -280,6 +302,137 @@ function findSystemPromptDefault(c: Compiled, family: Family, source: string): S
   return hits.sort((a, b) => a.start - b.start).map(({ start, end, value }) => ({ start, end, value }));
 }
 
+// ------------------------------------------------------------------ usage probing
+
+const PROBE_SCENARIOS = () => SCENARIOS.slice(0, 2);
+const shorten = (t: string, n = 110) => {
+  const one = t.replace(/\s+/g, " ").trim();
+  return one.length > n ? one.slice(0, n - 1).trimEnd() + "…" : one;
+};
+
+function lastUserText(sc: Scenario): string {
+  const users = sc.messages.filter((m) => m.role === "user");
+  const c = users[users.length - 1]?.content;
+  return typeof c === "string" ? c : "";
+}
+
+function placeAt(text: string, index: number, sc: Scenario): UsagePlace {
+  const user = lastUserText(sc);
+  const first = user ? text.indexOf(user) : -1;
+  if (first < 0) return "conversation";
+  if (index < first) return "instructions";
+  if (index >= text.lastIndexOf(user) + user.length) return "reply";
+  return "conversation";
+}
+
+/** Conditions to try: nothing sent, then each value of each switch or choice setting. */
+function conditions(settings: Setting[]): Array<{ setting?: string; value?: SettingValue; ctx: Record<string, unknown> }> {
+  const out: Array<{ setting?: string; value?: SettingValue; ctx: Record<string, unknown> }> = [{ ctx: {} }];
+  for (const s of settings) {
+    if (s.kind === "boolean") for (const v of [true, false]) out.push({ setting: s.name, value: v, ctx: { [s.name]: v } });
+    else if (s.kind === "select") for (const o of s.options.slice(0, 120)) out.push({ setting: s.name, value: o, ctx: { [s.name]: o } });
+  }
+  return out;
+}
+
+/** Which settings decide whether something shows up, from the conditions it appeared under. */
+function whenFrom(settings: Setting[], seen: Set<number>, conds: ReturnType<typeof conditions>): Usage["when"] {
+  const when: Usage["when"] = [];
+  for (const s of settings) {
+    const idx = conds.map((c, i) => [c, i] as const).filter(([c]) => c.setting === s.name);
+    if (idx.length < 2) continue;
+    const on = idx.filter(([, i]) => seen.has(i)).map(([c]) => c.value as SettingValue);
+    if (on.length > 0 && on.length < idx.length) when.push({ setting: s.name, values: on });
+  }
+  // Most specific first: the setting with the fewest matching values.
+  return when.sort((a, b) => a.values.length - b.values.length).slice(0, 2);
+}
+
+/** Put a marker in every text constant at once and see where each one lands. */
+function probeConstants(source: string, family: Family, constants: ConstantControl[], settings: Setting[]): Record<string, Usage> {
+  const textual = constants.filter((k) => k.valueKind === "string" && k.options.length <= 1);
+  if (!textual.length) return {};
+  const marks = textual.map((k, i) => ({ k, m: `\u27e6ect${i}\u27e7` }));
+  const c = compile(applyEdits(source, marks.map(({ k, m }) => ({ kind: "constant" as const, name: k.name, value: m }))).source);
+  if (!c.template) return {};
+  const conds = conditions(settings);
+  const seen = marks.map(() => new Set<number>());
+  const where: Array<UsagePlace | null> = marks.map(() => null);
+  conds.forEach((cond, ci) => {
+    for (const sc of ci === 0 ? SCENARIOS : PROBE_SCENARIOS()) {
+      const r = renderScenario(c, sc, cond.ctx, family);
+      if (!r.ok) continue;
+      marks.forEach(({ m }, i) => {
+        const at = r.text.indexOf(m);
+        if (at < 0) return;
+        seen[i].add(ci);
+        if (!where[i] || sc === SCENARIOS[0]) where[i] = placeAt(r.text, at, sc);
+      });
+    }
+  });
+  const out: Record<string, Usage> = {};
+  marks.forEach(({ k }, i) => {
+    if (seen[i].size > 0) out[`constant:${k.name}`] = { where: where[i]!, when: whenFrom(settings, seen[i], conds) };
+    else out[`constant:${k.name}`] = { where: isPattern(source, k.name) ? "pattern" : "unused", when: [] };
+  });
+  return out;
+}
+
+/** The template searches text for this value (split, startswith, `x in y`…) rather than printing it. */
+function isPattern(source: string, name: string): boolean {
+  const n = escRe(name);
+  return new RegExp(String.raw`\.(?:split|startswith|endswith|replace|find|count)\(\s*${n}\b|\b${n}\s+(?:not\s+)?in\s|\s(?:not\s+)?in\s+${n}\b`).test(source);
+}
+
+/** A top-level value the template sets again later: internal state, not a setting. */
+export function isReassigned(source: string, name: string): boolean {
+  return (source.match(new RegExp(String.raw`\bset\s+${escRe(name)}\s*=`, "g")) ?? []).length > 1;
+}
+
+/** The text that differs between two renders, and where it sits. */
+function diffText(a: string, b: string): { at: number; added: string; removed: string } | null {
+  if (a === b) return null;
+  let i = 0;
+  while (i < a.length && i < b.length && a[i] === b[i]) i++;
+  let ja = a.length;
+  let jb = b.length;
+  while (ja > i && jb > i && a[ja - 1] === b[jb - 1]) {
+    ja--;
+    jb--;
+  }
+  return { at: i, removed: a.slice(i, ja), added: b.slice(i, jb) };
+}
+
+/** For settings without a written description: what changes when they change. */
+function probeSettings(c: Compiled, family: Family, settings: Setting[]): Record<string, Usage> {
+  const out: Record<string, Usage> = {};
+  for (const s of settings) {
+    if (s.known || !s.hasEffect) continue;
+    let from: unknown;
+    let to: unknown;
+    if (s.kind === "boolean") [from, to] = [false, true];
+    else if (s.kind === "select") [from, to] = [s.defaultValue ?? s.options[0], s.options.find((o) => o !== (s.defaultValue ?? s.options[0]))];
+    else if (s.kind === "number") [from, to] = [typeof s.defaultValue === "number" ? s.defaultValue : 0, typeof s.defaultValue === "number" ? s.defaultValue * 2 + 1 : 4096];
+    else if (s.kind === "text") [from, to] = ["", "\u27e6ectT\u27e7"];
+    else continue;
+    for (const sc of PROBE_SCENARIOS()) {
+      const a = renderScenario(c, sc, { [s.name]: from }, family);
+      const b = renderScenario(c, sc, { [s.name]: to }, family);
+      if (!a.ok || !b.ok) continue;
+      const d = diffText(a.text, b.text);
+      if (!d) continue;
+      out[`default:${s.name}`] = {
+        where: placeAt(b.text, d.at, sc),
+        when: [],
+        added: s.kind === "text" ? undefined : shorten(d.added) || undefined,
+        removed: s.kind === "text" ? undefined : shorten(d.removed) || undefined,
+      };
+      break;
+    }
+  }
+  return out;
+}
+
 const PREFERRED_FALLBACKS = ["off", "none", "low", "minimal", "medium", "default", "high"];
 
 /** Find a constant change that makes a failing render work (e.g. a fallback mode missing from its own list). */
@@ -311,6 +464,7 @@ export function analyze(source: string, opts: { family?: Family } = {}): Analysi
     constants: [],
     systemPrompt: [],
     problems: [],
+    usage: {},
     stats: { chars: source.length, lines: source.split("\n").length, macros: 0 },
   };
   if (!c.template) {
@@ -340,7 +494,7 @@ export function analyze(source: string, opts: { family?: Family } = {}): Analysi
   for (const s of base.settings) if (s.kind === "select") for (const k of fallbackConstants(source, s.name)) fallbackOf.set(k, s);
   const allLists = scan.stringLists.map((l) => [...new Set(l.values)]);
   base.constants = scan.constants
-    .filter((k) => findConstant(source, k.name) && !names.has(k.name))
+    .filter((k) => findConstant(source, k.name) && !names.has(k.name) && !isReassigned(source, k.name))
     .map((k) => {
       const owner = fallbackOf.get(k.name);
       const options = owner
@@ -354,6 +508,10 @@ export function analyze(source: string, opts: { family?: Family } = {}): Analysi
     });
 
   base.systemPrompt = findSystemPromptDefault(c, family, source);
+  base.usage = {
+    ...probeConstants(source, family, base.constants, base.settings),
+    ...probeSettings(c, family, base.settings),
+  };
 
   // Problems -------------------------------------------------------------
   for (const s of SCENARIOS) {

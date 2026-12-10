@@ -12,6 +12,27 @@ const view = (n: string) => {
 const items = (p: ReturnType<typeof present>) => p.categories.flatMap((c) => c.items);
 
 describe("presentation", () => {
+  it("describes DavidAU's values from what testing shows, never with filler", () => {
+    const { a, p } = view("davidau-inkling-heretic-50x");
+    const all = items(p);
+    for (const it of all) {
+      expect(it.easy.what).not.toMatch(/A value set inside this template|changes the text or behavior/);
+      expect(it.easy.effect).not.toMatch(/changes what the template does with it/);
+    }
+    const medium = all.find((i) => i.name === "system_instruction_DAU_medium" || i.name === "system_instruction_dau_medium")!;
+    expect(medium.category).toBe("instructions");
+    expect(medium.easy.label).toBe("Instructions for Medium");
+    expect(medium.easy.what).toMatch(/^The text added to the model's instructions when "Mode" is set to Medium\. It's empty right now/);
+    expect(a.usage[`constant:${medium.name}`]).toEqual({ where: "instructions", when: [{ setting: "reasoning_effort", values: ["medium"] }] });
+
+    const tag = all.find((i) => i.name === "reasoning_tag")!;
+    expect(a.usage["constant:reasoning_tag"].where).toBe("pattern");
+    expect(tag.easy.label).toBe('Typed code "{REASON:"');
+
+    // Scratch values the template overwrites itself are not settings.
+    expect(all.some((i) => i.name === "l_car" || i.name === "reasoning_instructions")).toBe(false);
+  });
+
   it("puts Qwen3's thinking switch under Thinking as a toggle with plain words", () => {
     const { p } = view("qwen3-8b");
     const thinking = p.categories.find((c) => c.info.id === "thinking")!;

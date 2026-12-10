@@ -62,9 +62,14 @@ piece of built-in instruction text.
   at a glance.
 - Switching modes never loses anything you've set. Both modes edit the same settings. The app remembers
   the last mode.
-- Common settings are written by hand in both voices (`packages/core/src/known.ts`). Unusual ones (custom
-  modes, internal values) get descriptions from AI, written once per template and cached. Without AI,
-  they fall back to cleaned-up names and a generic sentence.
+- Common settings are written by hand in both voices (`packages/core/src/known.ts`). Everything else is
+  described from **what testing shows it does**, never with filler like "changing it changes it". The
+  engine plants a marker in each value and renders sample chats with every mode and switch, so it can
+  say "The text added to the model's instructions when Mode is set to Medium", "Text placed at the
+  start of the model's reply", or "Part of a code the template looks for in your messages". Settings
+  are switched on and off and the difference is quoted. Values the template overwrites while it runs are
+  internal scratch, not settings, and are hidden. AI can add richer wording once per template on top of
+  this.
 
 ## 4. Look and feel
 
