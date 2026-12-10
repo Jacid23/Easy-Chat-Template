@@ -1,3 +1,4 @@
+import type React from "react";
 import { useMemo, useState } from "react";
 import { prettyOption, showValue, type EditValue, type Item, type Mode, type OptionDescription, type SettingDescription, type Voice } from "@ect/core";
 import { Icon } from "../icons";
@@ -14,6 +15,7 @@ export interface RowProps {
   aiPending: boolean;
   optionDescs: Record<string, OptionDescription>;
   breakFixed: boolean;
+  index?: number;
 }
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
@@ -45,7 +47,7 @@ export function ItemRow(p: RowProps) {
   };
 
   return (
-    <div className={`row${changed ? " changed" : ""}`}>
+    <div className={`row${changed ? " changed" : ""}`} style={{ "--i": p.index ?? 0 } as React.CSSProperties}>
       <div className="row-head">
         <div className="row-text">
           <div className={`row-title${mode === "advanced" && item.name ? " mono" : ""}`}>
@@ -139,6 +141,8 @@ function BodyControl(props: { item: Item; mode: Mode; value: EditValue | undefin
     case "slider": {
       const idx = Math.max(0, c.stops.indexOf(String(value)));
       const known = c.stops.includes(String(value));
+      const pos = known ? idx : c.stops.indexOf(String(item.defaultValue)) >= 0 ? c.stops.indexOf(String(item.defaultValue)) : c.stops.length - 1;
+      const fill = c.stops.length > 1 ? (pos / (c.stops.length - 1)) * 100 : 0;
       return (
         <div className="stops">
           <input
@@ -146,14 +150,20 @@ function BodyControl(props: { item: Item; mode: Mode; value: EditValue | undefin
             min={0}
             max={c.stops.length - 1}
             step={1}
-            value={known ? idx : c.stops.indexOf(String(item.defaultValue)) >= 0 ? c.stops.indexOf(String(item.defaultValue)) : c.stops.length - 1}
+            value={pos}
+            style={{ "--fill": `${fill}%` } as React.CSSProperties}
             onChange={(e) => set(c.stops[Number(e.target.value)])}
             aria-label={item.easy.label}
             aria-valuetext={String(value)}
           />
-          <div className="stop-labels" style={{ gridTemplateColumns: `repeat(${c.stops.length}, 1fr)` }}>
-            {c.stops.map((s) => (
-              <span key={s} className={known && s === value ? "on" : undefined}>
+          <div className="stop-labels">
+            {c.stops.map((s, i) => (
+              <span
+                key={s}
+                className={known && s === value ? "on" : undefined}
+                style={{ left: `calc(10px + (100% - 20px) * ${c.stops.length > 1 ? i / (c.stops.length - 1) : 0.5})` }}
+                onClick={() => set(s)}
+              >
                 {mode === "easy" ? prettyOption(s) : s}
                 {s === item.defaultValue && <span className="deflabel">Default</span>}
               </span>
@@ -171,7 +181,7 @@ function BodyControl(props: { item: Item; mode: Mode; value: EditValue | undefin
       const n = typeof value === "number" ? value : Number(value ?? c.min);
       return (
         <div className="range-row">
-          <input type="range" min={c.min} max={c.max} step={c.step} value={n} onChange={(e) => set(Number(e.target.value))} aria-label={item.easy.label} />
+          <input type="range" min={c.min} max={c.max} step={c.step} value={n} style={{ "--fill": `${c.max > c.min ? ((n - c.min) / (c.max - c.min)) * 100 : 0}%` } as React.CSSProperties} onChange={(e) => set(Number(e.target.value))} aria-label={item.easy.label} />
           <span className="value">{n}</span>
         </div>
       );
@@ -255,6 +265,13 @@ function OptionCards(props: {
               Selected: <b>{mode === "easy" ? descs[String(value)]?.label ?? prettyOption(String(value)) : String(value)}</b>
             </span>
           )}
+        </div>
+      )}
+      {value !== undefined && !all.includes(String(value)) && (
+        <div className="row-note info" style={{ marginTop: 0, marginBottom: 10 }}>
+          {mode === "easy"
+            ? `Right now it's set to "${String(value)}", which isn't one of the choices below.`
+            : `Current value "${String(value)}" is not in the option list.`}
         </div>
       )}
       {groups.map((g) => {

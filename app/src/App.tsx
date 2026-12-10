@@ -284,7 +284,7 @@ export function App() {
   const currentCategory = presentation?.categories.find((c) => c.info.id === page);
 
   return (
-    <div className="app" onClick={() => menu && setMenu(false)}>
+    <div className="app" data-mode={mode} onClick={() => menu && setMenu(false)}>
       <header className="topbar">
         <div className="brand">
           <img src="./icon.svg" alt="" />
@@ -365,7 +365,10 @@ export function App() {
             {loadError ? (
               <div className="error-banner">{loadError}</div>
             ) : (
-              <div className="busy" role="status"><span className="spinner" /> Reading the template and testing every setting…</div>
+              <>
+                <div className="busy" role="status"><span className="spinner" /> Reading the template and testing every setting…</div>
+                <div className="skeleton" aria-hidden="true"><div /><div /><div /><div /></div>
+              </>
             )}
           </div>
         </div>
@@ -376,7 +379,7 @@ export function App() {
               const changed = c.items.some((i) => edits[i.key]);
               return (
                 <button key={c.info.id} className="nav-item" aria-current={page === c.info.id ? "page" : undefined} onClick={() => setPage(c.info.id)}>
-                  <Icon name={CATEGORY_ICON[c.info.id]} />
+                  <span className="tile" data-cat={c.info.id}><Icon name={CATEGORY_ICON[c.info.id]} /></span>
                   <span className="label">{c.info[mode].title}</span>
                   {changed ? <span className="dot" title="Changed" /> : <span className="count">{c.items.length}</span>}
                 </button>
@@ -385,7 +388,7 @@ export function App() {
             {presentation.categories.length === 0 && <div className="nav-heading">No settings</div>}
             <div className="nav-sep" />
             <button className="nav-item" aria-current={page === "templates" ? "page" : undefined} onClick={() => setPage("templates")}>
-              <Icon name="code" />
+              <span className="tile" data-cat="templates"><Icon name="code" /></span>
               <span className="label">{mode === "easy" ? "Templates" : "Template source"}</span>
             </button>
           </nav>
@@ -395,7 +398,7 @@ export function App() {
               {page === "templates" ? (
                 <TemplatesView original={doc.template} edited={edited} changed={changeCount > 0} mode={mode} origin={originText} onCopy={(t) => void onCopy(t)} />
               ) : (
-                <div className="page-inner">
+                <div className="page-inner" key={page}>
                   {presentation.notices.length > 0 && (
                     <div className="notices">
                       {presentation.notices.map((n) => {
@@ -421,12 +424,21 @@ export function App() {
                   )}
                   {currentCategory && (
                     <>
-                      <h1>{currentCategory.info[mode].title}</h1>
-                      <p className="blurb">{currentCategory.info[mode].blurb}</p>
+                      <div className="page-head">
+                        <span className="tile big" data-cat={currentCategory.info.id}><Icon name={CATEGORY_ICON[currentCategory.info.id]} /></span>
+                        <div>
+                          <div className="kicker">
+                            {currentCategory.items.length} {mode === "easy" ? (currentCategory.items.length === 1 ? "setting" : "settings") : currentCategory.items.length === 1 ? "variable" : "variables"}
+                          </div>
+                          <h1>{currentCategory.info[mode].title}</h1>
+                          <p className="blurb">{currentCategory.info[mode].blurb}</p>
+                        </div>
+                      </div>
                       <div className="rows">
-                        {currentCategory.items.map((it) => (
+                        {currentCategory.items.map((it, i) => (
                           <ItemRow
                             key={it.key}
+                            index={i}
                             item={it}
                             mode={mode}
                             value={valueOf(it)}
@@ -450,14 +462,14 @@ export function App() {
                 <div className="verdict idle"><span className="spinner" /> Testing…</div>
               ) : v ? (
                 <div className={`verdict ${v.ok ? "ok" : "bad"}`} role="status">
-                  <Icon name={v.ok ? "check" : "alert"} /> <span className="vt" title={v.text}>{v.text}</span>
+                  <span className="vicon"><Icon name={v.ok ? "check" : "alert"} /></span> <span className="vt" title={v.text}>{v.text}</span>
                 </div>
               ) : (
                 <div className="verdict idle">{mode === "easy" ? "No changes yet." : "No edits."}</div>
               )}
               {changeCount > 0 && (
                 <>
-                  <span className="hint">{changeCount} change{changeCount > 1 ? "s" : ""}</span>
+                  <span className="changes-pill">{changeCount} change{changeCount > 1 ? "s" : ""}</span>
                   <button className="btn subtle small" onClick={() => setEdits({})}><Icon name="undo" /> Undo all</button>
                 </>
               )}
@@ -482,7 +494,7 @@ export function App() {
           }}
         />
       )}
-      {toast && <div className="toast" role="status">{toast}</div>}
+      {toast && <div className="toast" role="status"><Icon name="check" />{toast}</div>}
       {describer.error && doc && <div className="toast" role="alert" style={{ bottom: 130 }}>{describer.error}</div>}
     </div>
   );

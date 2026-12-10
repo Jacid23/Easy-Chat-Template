@@ -57,19 +57,51 @@ piece of built-in instruction text.
 - **Advanced** uses the correct terminology: variable names, types and what the template does.
 - Every setting has an **ⓘ info icon**. Hover or focus shows the explanation for the current mode, and a
   link flips to the other mode's explanation.
+- **Each mode has its own color**: Easy is spicy paprika and Advanced is dust grey. Every button, toggle,
+  slider, selected choice and the current category's tile takes the mode's color, so you can tell the mode
+  at a glance.
 - Switching modes never loses anything you've set. Both modes edit the same settings. The app remembers
   the last mode.
 - Common settings are written by hand in both voices (`packages/core/src/known.ts`). Unusual ones (custom
   modes, internal values) get descriptions from AI, written once per template and cached. Without AI,
   they fall back to cleaned-up names and a generic sentence.
 
-## 4. Default tag
+## 4. Look and feel
+
+**Dark only, five colors, always solid.** There is no light theme, no other colors (no blues, pinks or
+greens) and no faded or see-through versions of the five. The palette is Jacid23's:
+
+| Color | Used for |
+| --- | --- |
+| carbon black `#252422` | page background, and anything sitting inside a card (fields, choices) |
+| charcoal brown `#403d39` | cards, sidebar tiles, disabled buttons |
+| floral white `#fffcf2` | text, and the *Changed* marks |
+| dust grey `#ccc5b9` | secondary text, the *Tested* mark, and the Advanced color |
+| spicy paprika `#eb5e28` | the Easy color, and problems |
+
+The app icon uses the same palette.
+
+The flash comes from **shape, type and motion, not extra colors**:
+
+- **Hard offset shadows** instead of soft glows: buttons, cards, chips, the search box and pop-ups cast a
+  solid shadow (paprika, floral white or charcoal) that grows on hover and presses in on click.
+- **Things move under the cursor**: cards, choices, chips and setting rows tilt toward the pointer in 3D
+  and lift; a paprika ring follows the pointer across cards; main buttons and the mode switch drift
+  toward it (magnetic); icon tiles, info icons and reset buttons spin a little.
+- **Heavy type**: big, bold page titles with a small uppercase count above them, and a thick paprika
+  underline on the start screen headline.
+- **A dot grid** of solid charcoal dots behind the pages, a hard paprika line under the top bar, and a
+  bold geometric badge on the start screen.
+- Pages, rows and tiles animate in. Motion is short, and all of it turns off when the system asks for
+  reduced motion.
+
+## 5. Default tag
 
 Every control marks the **original template's value** with a *Default* tag: a chip in the row, a label
 under the slider stop, a dot on the segmented button, a badge on the card. After a change, the row shows
 *Changed*, *Default: X* and a one-click reset. "Default" always means the model maker's original.
 
-## 5. Where templates come from
+## 6. Where templates come from
 
 You don't drop files in. **The template is pulled from the model's Hugging Face repo**, so it's always the
 original the model maker published:
@@ -84,7 +116,7 @@ original the model maker published:
   and the app says so.
 - Pasting a template is only a fallback, for models that aren't on Hugging Face.
 
-## 6. Files: original, backup, new
+## 7. Files: original, backup, new
 
 1. The **original** stays where it is and is never written to (the Hugging Face repo, or the model file).
 2. The moment a template loads, the app saves a **backup** to its AppData folder, before any change:
@@ -95,7 +127,7 @@ original the model maker published:
 
 Template files are small (the largest seen is 244 KB), so keeping every backup costs nothing.
 
-## 7. Testing is silent
+## 8. Testing is silent
 
 Every change is tested in the background: sample conversations are rendered with the original and the new
 template, with thinking sent on, off and not at all. The result is **one line** next to Save: "Tested:
@@ -104,7 +136,7 @@ everything still works", "Tested: works, and fixes 4 problems", or a plain warni
 When the engine can work out a fix for a problem (like DavidAU's crash when thinking is off), the problem
 appears at the top of the page with a **Fix it** button and an Undo.
 
-## 8. AI
+## 9. AI
 
 Local AI first (any OpenAI-compatible server), with a frontier API as the fallback (Claude, OpenAI, Gemini
 or any compatible service). AI only writes descriptions; every change is made and tested by the engine.
