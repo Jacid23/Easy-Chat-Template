@@ -1,15 +1,39 @@
-import { useEffect, useState } from "react";
-import { parseJsonLoose } from "@ect/core";
+import { useEffect, useRef, useState } from "react";
+import { installedModels, parseJsonLoose } from "@ect/core";
 import {
   FRONTIER_LABELS, FRONTIER_MODEL_HINT, detectLocal, frontierClient, listLocalModels, localClient, secretName,
   type AiSettings, type FrontierProvider,
 } from "../ai-clients";
-import { getSecret, isDesktop, setSecret } from "../platform";
-import { HF_TOKEN } from "../store";
+import { getSecret, isDesktop, readRemoteLmStudio, setSecret } from "../platform";
+import { HF_TOKEN, type LinkedServer } from "../store";
+import { Icon } from "../icons";
 import { Modal } from "./Modal";
 
-export function SettingsDialog(props: { value: AiSettings; onSave: (v: AiSettings) => void; onClose: () => void }) {
+export function SettingsDialog(props: {
+  value: AiSettings;
+  servers: LinkedServer[];
+  /** Open scrolled to this section. */
+  focus?: "machines";
+  onSave: (v: AiSettings, servers: LinkedServer[]) => void;
+  onClose: () => void;
+}) {
   const [s, setS] = useState<AiSettings>(props.value);
+  const [servers, setServers] = useState<LinkedServer[]>(props.servers);
+  const [serverMsg, setServerMsg] = useState<Record<string, string>>({});
+  const machinesRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (props.focus === "machines") machinesRef.current?.scrollIntoView({ block: "start" });
+  }, [props.focus]);
+  const setServer = (id: string, patch: Partial<LinkedServer>) => setServers((all) => all.map((x) => (x.id === id ? { ...x, ...patch } : x)));
+  const testServer = async (x: LinkedServer) => {
+    setServerMsg((m) => ({ ...m, [x.id]: "Connecting…" }));
+    try {
+      const n = installedModels(await readRemoteLmStudio(x.host.trim())).length;
+      setServerMsg((m) => ({ ...m, [x.id]: `Works: ${n} chat model${n === 1 ? "" : "s"} in LM Studio there.` }));
+    } catch (e) {
+      setServerMsg((m) => ({ ...m, [x.id]: e instanceof Error ? e.message : String(e) }));
+    }
+  };
   const [models, setModels] = useState<string[]>([]);
   const [localMsg, setLocalMsg] = useState<string | null>(null);
   const [key, setKey] = useState("");
@@ -75,7 +99,7 @@ export function SettingsDialog(props: { value: AiSettings; onSave: (v: AiSetting
             className="btn primary"
             onClick={async () => {
               await saveSecrets();
-              props.onSave(s);
+              props.onSave(s, servers.map((x) => ({ ...x, host: x.host.trim(), name: x.name.trim() || x.host.trim() })).filter((x) => x.host));
             }}
           >
             Save
@@ -177,6 +201,37 @@ export function SettingsDialog(props: { value: AiSettings; onSave: (v: AiSetting
         )}
       </div>
       <p className="hint">Only used when the local AI's answer isn't usable, or when there is no local AI. Calls are billed by your provider.</p>
+
+      {isDesktop && (
+        <>
+          <div className="mhead" ref={machinesRef}>Linked machines · LM Studio over SSH</div>
+          <p className="hint" style={{ marginTop: 0 }}>
+            Other computers running LM Studio. The app lists their models and can apply a new template there, using your
+            computer's own SSH keys (the same as typing <code>ssh address</code>). No passwords are stored and nothing is
+            installed on them.
+          </p>
+          <div className="machine-rows">
+            {servers.map((x) => (
+              <div key={x.id} className="machine-row">
+                <input className="field" value={x.name} onChange={(e) => setServer(x.id, { name: e.target.value })} placeholder="Name" aria-label="Machine name" />
+                <input className="field mono" value={x.host} onChange={(e) => setServer(x.id, { host: e.target.value })} placeholder="user@192.168.1.20" aria-label="SSH address" spellCheck={false} />
+                <button className="btn small" onClick={() => void testServer(x)} disabled={!x.host.trim()}>Test</button>
+                <button className="btn subtle icon-only small" onClick={() => setServers((all) => all.filter((y) => y.id !== x.id))} aria-label={`Remove ${x.name || x.host}`}>
+                  <Icon name="close" />
+                </button>
+                {serverMsg[x.id] && <span className="hint full">{serverMsg[x.id]}</span>}
+              </div>
+            ))}
+            <button
+              className="btn small"
+              style={{ justifySelf: "start" }}
+              onClick={() => setServers((all) => [...all, { id: `m${Date.now().toString(36)}`, name: "", host: "" }])}
+            >
+              <Icon name="link" /> Add a machine
+            </button>
+          </div>
+        </>
+      )}
 
       <div className="mhead">Hugging Face</div>
       <div className="form">

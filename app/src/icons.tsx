@@ -23,6 +23,11 @@ const paths: Record<string, string> = {
   download: "M12 4v11m-5-5 5 5 5-5M5 20h14",
   computer: "M4 5h16v11H4V5Zm4 15h8m-4-4v4",
   back: "M15 6l-6 6 6 6",
+  server: "M4 4h16v6H4V4Zm0 10h16v6H4v-6Zm3-7h.01M7 17h.01",
+  file: "M6 3h8l4 4v14H6V3Zm8 0v4h4",
+  trash: "M5 7h14M10 11v6m4-6v6M6 7l1 13h10l1-13M9 7V4h6v3",
+  home: "M4 11l8-7 8 7M6 9.5V20h12V9.5",
+  link: "M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1",
 };
 
 export function Icon({ name, className = "icon", title }: { name: keyof typeof paths | string; className?: string; title?: string }) {

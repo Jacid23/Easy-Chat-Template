@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  clearOverrideTemplate, detectFamily, editKey, saveFileName, thinkingTag, fetchTemplate, HfError, makeEdit, parseModelRef, present, snippetFor, verdict, writeOverrideTemplate,
+  detectFamily, editKey, saveFileName, thinkingTag, fetchTemplate, HfError, makeEdit, parseModelRef, present, snippetFor, verdict,
   type Analysis, type CategoryId, type Edit, type EditValue, type Family, type FetchedTemplate, type Item, type Mode,
 } from "@ect/core";
 import { DEFAULT_AI, type AiSettings } from "./ai-clients";
@@ -8,11 +8,15 @@ import { useDescriber } from "./describer";
 import { analyzeAsync, editAsync, type EditResult } from "./engine-client";
 import { Icon } from "./icons";
 import { extractTemplate } from "./loader";
-import { backupOriginal, copyText, getSecret, isDesktop, openBackupsFolder, saveTextFile, writeLmStudioOverride } from "./platform";
-import { DEFAULT_SETTINGS, HF_TOKEN, hashText, hfGet, loadAppSettings, storeAppSettings, type AppSettings } from "./store";
+import { placesFor, useInstalled, type InstalledEntry, type Place } from "./installed";
+import { backupOriginal, copyText, filesExist, getSecret, isDesktop, openBackupsFolder, revealFile, saveTextFile } from "./platform";
+import { DEFAULT_SETTINGS, HF_TOKEN, hashText, hfGet, loadAppSettings, storeAppSettings, type AppSettings, type SavedTemplate } from "./store";
+import { ApplyDialog } from "./components/ApplyDialog";
 import { ItemRow } from "./components/ItemRow";
+import { Modal } from "./components/Modal";
+import { SavedList } from "./components/SavedList";
 import { SettingsDialog } from "./components/SettingsDialog";
-import { StartScreen, type LocalModel } from "./components/StartScreen";
+import { StartScreen } from "./components/StartScreen";
 import { TemplatesView } from "./components/TemplatesView";
 
 type Origin =
@@ -26,8 +30,15 @@ interface Doc {
   origin: Origin;
   /** Display name, e.g. "Qwen/Qwen3-8B". */
   name: string;
-  local?: LocalModel;
+  /** The LM Studio model file it was opened from, if any. */
+  relPath?: string;
+  /** The saved template it was reopened from, if any. */
+  savedId?: string;
 }
+
+/** A stable text form of the edits, to tell whether anything changed since the last save. */
+const editsKey = (edits: Record<string, Edit>) => JSON.stringify(Object.keys(edits).sort().map((k) => [k, edits[k]]));
+const folderOf = (path: string) => path.replace(/[\\/][^\\/]*$/, "");
 
 type Page = CategoryId | "templates";
 
@@ -50,14 +61,34 @@ export function App() {
   const [result, setResult] = useState<EditResult | null>(null);
   const [testing, setTesting] = useState(false);
   const [page, setPage] = useState<Page>("thinking");
-  const [dialog, setDialog] = useState<"settings" | null>(null);
+  const [dialog, setDialog] = useState<"settings" | "machines" | null>(null);
+  const [loaded, setLoaded] = useState(false);
+  const [cleanKey, setCleanKey] = useState("");
+  const [applying, setApplying] = useState<"apply" | "restore" | null>(null);
+  const [confirmLeave, setConfirmLeave] = useState<(() => void) | null>(null);
+  const [missing, setMissing] = useState<Set<string>>(new Set());
   const [menu, setMenu] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const mode = settings.mode;
 
   useEffect(() => {
-    loadAppSettings().then(setSettings);
+    loadAppSettings().then((s) => {
+      setSettings(s);
+      setLoaded(true);
+    });
   }, []);
+  const installed = useInstalled(settings.servers, loaded);
+
+  // Saved files that were moved or deleted since.
+  useEffect(() => {
+    let live = true;
+    filesExist(settings.saved.map((x) => x.path))
+      .then((ok) => live && setMissing(new Set(settings.saved.filter((_, i) => !ok[i]).map((x) => x.id))))
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [settings.saved]);
   const updateSettings = useCallback((patch: Partial<AppSettings>) => {
     setSettings((s) => {
       const next = { ...s, ...patch };
@@ -77,6 +108,7 @@ export function App() {
     async (next: Doc) => {
       setDoc(next);
       setEdits({});
+      setCleanKey("");
       setResult(null);
       setAnalysis(null);
       setLoadError(null);
@@ -103,7 +135,7 @@ export function App() {
   };
 
   const openRepo = useCallback(
-    async (input: string, local?: LocalModel) => {
+    async (input: string, entry?: InstalledEntry) => {
       const ref = parseModelRef(input);
       if (!ref) {
         setLoadError("Type a model name and pick it from the list, or paste a link like huggingface.co/Qwen/Qwen3-8B.");
@@ -120,19 +152,24 @@ export function App() {
           family: familyFor(t.template, t.bosToken, t.eosToken),
           origin: { kind: "hf", repo: t.repo, sha: t.sha, file: t.source, templateName: t.templateName },
           name: t.repo,
-          local,
+          relPath: entry?.relPath,
         });
         if (t.otherTemplates.length) notify(`This model also has: ${t.otherTemplates.join(", ")}. Showing the default one.`);
       } catch (e) {
-        if (local?.model.embeddedTemplate && e instanceof HfError && e.code !== "gated") {
+        const m = entry?.places[0]?.model;
+        if (entry && m?.embeddedTemplate && e instanceof HfError && e.code !== "gated") {
           await startDoc({
-            template: local.model.embeddedTemplate,
-            family: familyFor(local.model.embeddedTemplate, local.model.bosToken, local.model.eosToken),
-            origin: { kind: "local-file", path: local.model.relPath },
-            name: local.repo ?? local.model.name,
-            local,
+            template: m.embeddedTemplate,
+            family: familyFor(m.embeddedTemplate, m.bosToken, m.eosToken),
+            origin: { kind: "local-file", path: m.relPath },
+            name: entry.repo ?? m.name,
+            relPath: entry.relPath,
           });
-          notify("Hugging Face wasn't reachable, so this uses the template inside the model file on this computer.");
+          notify(
+            e.code === "not-found"
+              ? "This model isn't on Hugging Face under that name, so this uses the template inside the model file."
+              : "Hugging Face wasn't reachable, so this uses the template inside the model file.",
+          );
           return;
         }
         setBusy(null);
@@ -142,15 +179,16 @@ export function App() {
     [startDoc, notify, updateSettings, settings.recent],
   );
 
-  const openLocal = (m: LocalModel) => {
-    if (m.repo) void openRepo(m.repo, m);
-    else if (m.model.embeddedTemplate) {
+  const openInstalled = (entry: InstalledEntry) => {
+    const m = entry.places[0].model;
+    if (entry.repo) void openRepo(entry.repo, entry);
+    else if (m.embeddedTemplate) {
       void startDoc({
-        template: m.model.embeddedTemplate,
-        family: familyFor(m.model.embeddedTemplate, m.model.bosToken, m.model.eosToken),
-        origin: { kind: "local-file", path: m.model.relPath },
-        name: m.model.name,
-        local: m,
+        template: m.embeddedTemplate,
+        family: familyFor(m.embeddedTemplate, m.bosToken, m.eosToken),
+        origin: { kind: "local-file", path: m.relPath },
+        name: m.name,
+        relPath: entry.relPath,
       });
     } else setLoadError("That model file doesn't include a chat template.");
   };
@@ -158,6 +196,46 @@ export function App() {
   const openPasted = (text: string) => {
     const t = extractTemplate(text, "Pasted template").template;
     void startDoc({ template: t, family: familyFor(t), origin: { kind: "pasted" }, name: "Pasted template" });
+  };
+
+  /** Run `go`, but ask first when there are changes that haven't been saved. */
+  const leaveThen = (go: () => void) => {
+    if (dirtyRef.current) setConfirmLeave(() => go);
+    else go();
+  };
+  const goHome = () =>
+    leaveThen(() => {
+      setDoc(null);
+      setAnalysis(null);
+      setBusy(null);
+      setLoadError(null);
+    });
+
+  const openSaved = (rec: SavedTemplate) =>
+    leaveThen(() => {
+      const template = settings.originals[rec.originalHash];
+      if (!template) {
+        notify("The original this was made from wasn't kept, so it can't be reopened with its changes.");
+        return;
+      }
+      void startDoc({
+        template,
+        family: familyFor(template, rec.bosToken, rec.eosToken),
+        origin: rec.origin as Origin,
+        name: rec.model,
+        relPath: rec.relPath,
+        savedId: rec.id,
+      }).then(() => {
+        const restored = Object.fromEntries(rec.edits.map((e) => [editKey(e), e]));
+        setEdits(restored);
+        setCleanKey(editsKey(restored));
+      });
+    });
+
+  const removeSaved = (rec: SavedTemplate) => {
+    const saved = settings.saved.filter((x) => x.id !== rec.id);
+    const used = new Set(saved.map((x) => x.originalHash));
+    updateSettings({ saved, originals: Object.fromEntries(Object.entries(settings.originals).filter(([h]) => used.has(h))) });
   };
 
   // ---------------------------------------------------------------- analysis and edits
@@ -229,6 +307,9 @@ export function App() {
 
   const edited = result?.edited ?? doc?.template ?? "";
   const changeCount = editList.length;
+  const dirty = changeCount > 0 && editsKey(edits) !== cleanKey;
+  const dirtyRef = useRef(dirty);
+  dirtyRef.current = dirty;
   const compatNotice = presentation?.notices.find((n) => n.id === "compat");
   const unreadableOutput = Boolean(compatNotice?.fix && !fixApplied(compatNotice.fix.edits));
   const tested = testing ? null : verdict(result?.report ?? null, mode);
@@ -246,10 +327,34 @@ export function App() {
 
   const shortName = (doc?.name.split("/").pop() ?? "chat_template").replace(/[^\w.() -]+/g, "_");
   const onSave = async () => {
+    if (!doc) return;
     try {
       const think = presentation ? thinkingTag(presentation, valueOf) : null;
-      const p = await saveTextFile(saveFileName(shortName, changeCount, think), edited);
-      if (p) notify(`Saved ${p}`);
+      const p = await saveTextFile(saveFileName(shortName, changeCount, think), edited, settings.lastSaveFolder);
+      if (!p) return;
+      notify(`Saved ${p}`);
+      setCleanKey(editsKey(edits));
+      if (!isDesktop) return;
+      const originalHash = hashText(doc.template);
+      const rec: SavedTemplate = {
+        id: `s${Date.now().toString(36)}`,
+        path: p,
+        fileName: p.split(/[\\/]/).pop() ?? p,
+        model: doc.name,
+        origin: doc.origin,
+        originalHash,
+        edits: editList,
+        savedAt: new Date().toISOString(),
+        relPath: doc.relPath,
+        bosToken: doc.family.bosToken,
+        eosToken: doc.family.eosToken,
+      };
+      updateSettings({
+        saved: [rec, ...settings.saved.filter((x) => x.path !== p)],
+        originals: { ...settings.originals, [originalHash]: doc.template },
+        lastSaveFolder: folderOf(p),
+      });
+      setDoc((d) => (d ? { ...d, savedId: rec.id } : d));
     } catch (e) {
       notify(e instanceof Error ? e.message : String(e));
     }
@@ -258,22 +363,10 @@ export function App() {
     await copyText(text);
     notify("Copied.");
   };
-  const applyToLmStudio = async (restore: boolean) => {
-    const local = doc?.local;
-    if (!local) return;
-    try {
-      const json = restore ? clearOverrideTemplate(local.overrideJson ?? "{}") : writeOverrideTemplate(local.overrideJson, edited);
-      const backup = await writeLmStudioOverride(local.model.relPath, json);
-      const updated: LocalModel = { ...local, overrideJson: json, overrideTemplate: restore ? null : edited };
-      setDoc((d) => (d ? { ...d, local: updated } : d));
-      notify(
-        (restore ? "LM Studio will use the model's own template again." : "Applied to LM Studio. Reload the model there to use it.") +
-          (backup ? " LM Studio's previous settings file was backed up." : ""),
-      );
-    } catch (e) {
-      notify(e instanceof Error ? e.message : String(e));
-    }
-  };
+  const docRepo = doc ? (doc.origin.kind === "hf" ? doc.origin.repo : doc.name) : null;
+  const places: Place[] = useMemo(() => (doc ? placesFor(installed.entries, docRepo, doc.relPath) : []), [doc, docRepo, installed.entries]);
+  const hasOwnTemplateSomewhere = places.some((p) => p.overrideTemplate);
+  const savedHere = doc ? settings.saved.filter((x) => x.model === doc.name) : [];
 
   // ---------------------------------------------------------------- render
 
@@ -290,10 +383,10 @@ export function App() {
   return (
     <div className="app" data-mode={mode} onClick={() => menu && setMenu(false)}>
       <header className="topbar">
-        <div className="brand">
+        <button className="brand" onClick={goHome} title="Start page" aria-label="Easy Chat Template, go to the start page">
           <img src="./icon.svg" alt="" />
           Easy Chat Template
-        </div>
+        </button>
         <div className="model-chip">
           {doc && (
             <>
@@ -339,7 +432,7 @@ export function App() {
           {menu && (
             <div className="menu" role="menu">
               {doc && (
-                <button role="menuitem" onClick={() => { setDoc(null); setAnalysis(null); setBusy(null); }}>
+                <button role="menuitem" onClick={goHome}>
                   <Icon name="back" /> Choose another model
                 </button>
               )}
@@ -351,9 +444,9 @@ export function App() {
                   <Icon name="folder" /> Open backups folder
                 </button>
               )}
-              {doc?.local?.overrideTemplate && isDesktop && (
-                <button role="menuitem" onClick={() => void applyToLmStudio(true)}>
-                  <Icon name="undo" /> Put LM Studio back to the original
+              {hasOwnTemplateSomewhere && isDesktop && (
+                <button role="menuitem" onClick={() => setApplying("restore")}>
+                  <Icon name="undo" /> Use the model's own template in LM Studio again
                 </button>
               )}
             </div>
@@ -362,7 +455,23 @@ export function App() {
       </header>
 
       {!doc ? (
-        <StartScreen recent={settings.recent} busy={busy} error={loadError} onOpen={(i) => void openRepo(i)} onOpenLocal={openLocal} onPaste={openPasted} />
+        <StartScreen
+          recent={settings.recent}
+          busy={busy}
+          error={loadError}
+          onOpen={(i) => void openRepo(i)}
+          onOpenInstalled={openInstalled}
+          onPaste={openPasted}
+          installed={installed.entries}
+          machines={installed.machines}
+          onRefreshInstalled={installed.refresh}
+          onLinkMachines={() => setDialog("machines")}
+          saved={settings.saved}
+          missing={missing}
+          onOpenSaved={openSaved}
+          onRevealSaved={(x) => void revealFile(x.path)}
+          onRemoveSaved={removeSaved}
+        />
       ) : !presentation ? (
         <div className="start">
           <div className="start-inner">
@@ -378,7 +487,8 @@ export function App() {
         </div>
       ) : (
         <div className="body">
-          <nav className="sidebar" aria-label="Categories">
+          <aside className="sidebar">
+          <nav className="side-top" aria-label="Settings for this model">
             {presentation.categories.map((c) => {
               const changed = c.items.some((i) => edits[i.key]);
               return (
@@ -393,9 +503,25 @@ export function App() {
             <div className="nav-sep" />
             <button className="nav-item" aria-current={page === "templates" ? "page" : undefined} onClick={() => setPage("templates")}>
               <span className="tile" data-cat="templates"><Icon name="code" /></span>
-              <span className="label">{mode === "easy" ? "Templates" : "Template source"}</span>
+              <span className="label">{mode === "easy" ? "Template" : "Template source"}</span>
             </button>
           </nav>
+          <section className="side-bottom" aria-label="Your saved templates for this model">
+            <div className="side-heading"><Icon name="file" /> Your saved templates</div>
+            {savedHere.length === 0 ? (
+              <div className="side-empty">{isDesktop ? "Nothing saved for this model yet. Saves show up here so you can reopen them with their changes." : "Saves download as files in the browser version."}</div>
+            ) : (
+              <SavedList
+                saved={savedHere}
+                missing={missing}
+                activeId={doc.savedId}
+                onOpen={openSaved}
+                onReveal={(x) => void revealFile(x.path)}
+                onRemove={removeSaved}
+              />
+            )}
+          </section>
+          </aside>
 
           <main className="main">
             <div className="page">
@@ -478,8 +604,15 @@ export function App() {
                 </>
               )}
               <button className="btn" onClick={() => void onCopy()} disabled={changeCount === 0}><Icon name="copy" /> Copy</button>
-              {doc.local && isDesktop && (
-                <button className="btn" onClick={() => void applyToLmStudio(false)} disabled={changeCount === 0}>Apply to LM Studio</button>
+              {places.length > 0 && isDesktop && (
+                <button
+                  className="btn"
+                  onClick={() => setApplying("apply")}
+                  disabled={changeCount === 0}
+                  title={`On ${[...new Set(places.map((p) => p.label))].join(" and ")}`}
+                >
+                  <Icon name="server" /> Apply to LM Studio
+                </button>
               )}
               <button className="btn primary" onClick={() => void onSave()} disabled={changeCount === 0}><Icon name="save" /> Save new template</button>
             </div>
@@ -487,16 +620,52 @@ export function App() {
         </div>
       )}
 
-      {dialog === "settings" && (
+      {(dialog === "settings" || dialog === "machines") && (
         <SettingsDialog
           value={settings.ai ?? DEFAULT_AI}
+          servers={settings.servers}
+          focus={dialog === "machines" ? "machines" : undefined}
           onClose={() => setDialog(null)}
-          onSave={(ai: AiSettings) => {
-            updateSettings({ ai });
+          onSave={(ai: AiSettings, servers) => {
+            updateSettings({ ai, servers });
             setDialog(null);
             notify("Settings saved.");
           }}
         />
+      )}
+      {applying && doc && (
+        <ApplyDialog
+          places={places}
+          template={edited}
+          restore={applying === "restore"}
+          onWritten={(p, json, tpl) => installed.updatePlace(p.where, p.model.relPath, json, tpl)}
+          onClose={() => setApplying(null)}
+        />
+      )}
+      {confirmLeave && (
+        <Modal
+          title="Leave without saving?"
+          onClose={() => setConfirmLeave(null)}
+          footer={
+            <>
+              <button className="btn" onClick={() => setConfirmLeave(null)}>Stay</button>
+              <button
+                className="btn primary"
+                onClick={() => {
+                  const go = confirmLeave;
+                  setConfirmLeave(null);
+                  go();
+                }}
+              >
+                Leave
+              </button>
+            </>
+          }
+        >
+          <p style={{ marginTop: 0 }}>
+            You have {changeCount} change{changeCount === 1 ? "" : "s"} that {changeCount === 1 ? "isn't" : "aren't"} saved. Leaving drops {changeCount === 1 ? "it" : "them"}.
+          </p>
+        </Modal>
       )}
       {toast && <div className="toast" role="status"><Icon name="check" />{toast}</div>}
       {describer.error && doc && <div className="toast" role="alert" style={{ bottom: 130 }}>{describer.error}</div>}

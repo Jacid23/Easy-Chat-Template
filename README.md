@@ -46,13 +46,17 @@ keep backups.
 ## How to use it
 
 1. **Pick a model.** Type its name (for example `qwen3 8b`) and choose from the list, paste a Hugging Face
-   link, or click a model under *In LM Studio on this computer*.
+   link, or click a model under *In LM Studio* (this computer, plus any machines you link in *Settings*).
 2. **Go through the categories** on the left. Hover ⓘ on anything you're unsure about.
 3. **Change what you want.** A purple *Changed* tag shows what you've touched; reset any setting with one
    click.
 4. **Check the line at the bottom.** It should say *Tested*.
 5. **Save new template**, **Copy**, or **Apply to LM Studio**. You can also paste it into LM Studio under
    *My Models → model settings → Prompt Template*, or use it with llama.cpp via `--chat-template-file`.
+   *Apply to LM Studio* writes it into LM Studio's settings for that model, on this computer and on linked
+   machines (over SSH with your own keys). Reload the model in LM Studio if it's loaded.
+6. **Your saved templates** sit in the bottom of the sidebar and on the start page. Click one to reopen it
+   with its changes. The icon at the top left takes you back to the start page.
 
 Gated models (like Llama and Gemma) need you to accept their license on Hugging Face and add a free access
 token under *Settings*.

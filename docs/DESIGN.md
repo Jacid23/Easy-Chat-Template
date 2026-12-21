@@ -142,7 +142,30 @@ original the model maker published:
    model has that option. `<model> 3c_think_low.jinja` = thinking set to Low plus 2 other changes;
    `think_off` / `think_on` for the on/off switch; `<model> 2c.jinja` = 2 changes, thinking untouched.
 
+4. Every save is listed under **Your saved templates**: in the bottom half of the sidebar (that model's
+   saves) and on the start page (all of them). Clicking one reopens it on the same original with every
+   change in place, so you can keep editing. The app keeps the original text and the list of changes in
+   its settings; removing a save from the list never deletes the file. The Save dialog opens in the
+   folder you saved to last.
+
 Template files are small (the largest seen is 244 KB), so keeping every backup costs nothing.
+
+**Leaving.** The icon and name at the top left go back to the start page. With changes that aren't saved,
+it asks first ("Leave without saving?").
+
+## 7a. LM Studio, here and on other machines
+
+**Apply to LM Studio** writes the new template into LM Studio's own per-model settings file
+(`.internal/user-concrete-model-default-config/<model file>.json`, under `llm.load.promptTemplate`), the
+same place LM Studio's *Prompt Template* setting saves to. The file it replaces is copied next to it first
+(`….ect-backup-<time>`). It's a load setting, so a model that's already loaded needs a reload in LM Studio:
+the app says so instead of reloading anything itself.
+
+**Linked machines** (Settings) are other computers running LM Studio, reached with the computer's own
+`ssh` and keys (`user@address` or a Host from `~/.ssh/config`). Nothing is stored or installed: the app
+runs two fixed shell scripts there, one that reads LM Studio's model list and settings and one that writes
+a single settings file. The start page lists models from every machine (only models whose files are
+really there: LM Studio's cache keeps deleted ones), and Apply lists every copy of the model, all ticked.
 
 ## 8. Testing is silent
 

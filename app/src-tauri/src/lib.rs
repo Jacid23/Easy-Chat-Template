@@ -65,6 +65,7 @@ struct LmStudioRaw {
     models_folder: String,
     cache_json: Option<String>,
     overrides: Vec<OverrideFile>,
+    files: Vec<String>,
 }
 
 fn collect_json(root: &Path, dir: &Path, out: &mut Vec<OverrideFile>) {
@@ -94,12 +95,34 @@ fn lmstudio_read() -> Result<LmStudioRaw, String> {
     let mut overrides = Vec::new();
     let root = overrides_root(&dir);
     collect_json(&root, &root, &mut overrides);
+    let mut files = Vec::new();
+    collect_gguf(Path::new(&models_folder), Path::new(&models_folder), 0, &mut files);
     Ok(LmStudioRaw {
         lmstudio_dir: dir.to_string_lossy().to_string(),
         models_folder,
         cache_json,
         overrides,
+        files,
     })
+}
+
+/// Model files under the models folder, relative to it. LM Studio's cache also lists models that
+/// were since deleted or renamed, so the list shows only what is really there.
+fn collect_gguf(root: &Path, dir: &Path, depth: usize, out: &mut Vec<String>) {
+    if depth > 4 {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            collect_gguf(root, &path, depth + 1, out);
+        } else if path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("gguf")) {
+            if let Ok(rel) = path.strip_prefix(root) {
+                out.push(rel.to_string_lossy().replace('\\', "/"));
+            }
+        }
+    }
 }
 
 /// Only plain relative paths inside the override folder are allowed.
@@ -138,6 +161,165 @@ fn lmstudio_write_override(rel_path: String, json: String) -> Result<Option<Stri
     fs::write(&tmp, json).map_err(err)?;
     fs::rename(&tmp, &target).map_err(err)?;
     Ok(backup)
+}
+
+// ------------------------------------------------------------------ LM Studio on other machines (SSH)
+//
+// Uses the computer's own `ssh` with the user's existing keys and ~/.ssh/config; nothing is stored here
+// and nothing is installed on the server. Only two fixed scripts run there: read LM Studio's model list
+// and settings, and write one model's settings file (after copying the old one next to it).
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SshOutput {
+    ok: bool,
+    stdout: String,
+    stderr: String,
+}
+
+/// An SSH target such as `user@192.168.1.20` or a Host name from ~/.ssh/config. Never an option.
+fn safe_host(host: &str) -> Result<&str, String> {
+    let ok = !host.is_empty()
+        && !host.starts_with('-')
+        && host.chars().all(|c| c.is_ascii_alphanumeric() || "._@-:".contains(c));
+    if ok {
+        Ok(host)
+    } else {
+        Err(format!("\"{host}\" isn't a valid SSH address"))
+    }
+}
+
+/// Quote for a POSIX shell.
+fn sh_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+fn ssh_binary() -> PathBuf {
+    if let Some(win) = std::env::var_os("WINDIR") {
+        let p = PathBuf::from(win).join("System32").join("OpenSSH").join("ssh.exe");
+        if p.is_file() {
+            return p;
+        }
+    }
+    PathBuf::from("ssh")
+}
+
+fn ssh_run(host: &str, script: &str, input: Option<&str>) -> Result<SshOutput, String> {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let mut cmd = Command::new(ssh_binary());
+    cmd.args(["-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-o", "ServerAliveInterval=10"])
+        .arg(safe_host(host)?)
+        .arg(format!("sh -c {}", sh_quote(&script.replace('\r', ""))))
+        .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // no console window
+    }
+    let mut child = cmd.spawn().map_err(|e| format!("Couldn't start ssh: {e}"))?;
+    if let Some(text) = input {
+        let mut stdin = child.stdin.take().ok_or("ssh has no input")?;
+        stdin.write_all(text.as_bytes()).map_err(err)?;
+    }
+    let out = child.wait_with_output().map_err(err)?;
+    Ok(SshOutput {
+        ok: out.status.success(),
+        stdout: String::from_utf8_lossy(&out.stdout).to_string(),
+        stderr: String::from_utf8_lossy(&out.stderr).trim().to_string(),
+    })
+}
+
+const REMOTE_READ: &str = r#"L="$HOME/.lmstudio"
+[ -f "$HOME/.lmstudio-home-pointer" ] && P="$(cat "$HOME/.lmstudio-home-pointer")" && [ -d "$P" ] && L="$P"
+C="$L/.internal/user-concrete-model-default-config"
+[ -d "$L" ] || { echo "LM Studio's folder wasn't found on this machine" >&2; exit 3; }
+printf '@@ECT dir\n%s\n' "$L"
+printf '@@ECT settings\n'; cat "$L/settings.json" 2>/dev/null; printf '\n'
+printf '@@ECT cache\n'; cat "$L/.internal/gguf-metadata-cache.json" 2>/dev/null; printf '\n'
+find "$C" -type f -name '*.json' 2>/dev/null | while IFS= read -r f; do printf '@@ECT override %s\n' "${f#$C/}"; cat "$f"; printf '\n'; done
+M="$(sed -n 's/.*"downloadsFolder" *: *"\([^"]*\)".*/\1/p' "$L/settings.json" 2>/dev/null | head -n 1)"
+[ -d "$M" ] || M="$L/models"
+printf '@@ECT files\n'; find -L "$M" -type f -name '*.gguf' 2>/dev/null | sed "s|^$M/||"
+printf '@@ECT end\n'
+"#;
+
+/// Reads LM Studio's model list and per-model settings on another machine.
+#[tauri::command]
+async fn remote_lmstudio_read(host: String) -> Result<String, String> {
+    let out = tauri::async_runtime::spawn_blocking(move || ssh_run(&host, REMOTE_READ, None))
+        .await
+        .map_err(err)??;
+    if out.ok && out.stdout.contains("@@ECT end") {
+        Ok(out.stdout)
+    } else {
+        Err(if out.stderr.is_empty() { "The server didn't answer".to_string() } else { out.stderr })
+    }
+}
+
+fn remote_write_script(rel: &str) -> String {
+    format!(
+        r#"set -e
+L="$HOME/.lmstudio"
+[ -f "$HOME/.lmstudio-home-pointer" ] && P="$(cat "$HOME/.lmstudio-home-pointer")" && [ -d "$P" ] && L="$P"
+f="$L/.internal/user-concrete-model-default-config/"{rel}.json
+mkdir -p "$(dirname "$f")"
+b=""
+if [ -f "$f" ]; then b="$f.ect-backup-$(date +%s)"; cp "$f" "$b"; fi
+cat > "$f.ect-tmp"
+mv "$f.ect-tmp" "$f"
+printf '%s' "$b"
+"#,
+        rel = sh_quote(rel)
+    )
+}
+
+/// Writes one model's settings file on another machine; returns the backup's path there, if any.
+#[tauri::command]
+async fn remote_lmstudio_write(host: String, rel_path: String, json: String) -> Result<Option<String>, String> {
+    serde_json::from_str::<serde_json::Value>(&json).map_err(|e| format!("Not valid JSON: {e}"))?;
+    let rel = safe_relative(&rel_path)?.to_string_lossy().replace('\\', "/");
+    if rel.chars().any(|c| c.is_control()) {
+        return Err("Refusing an unusual file name".to_string());
+    }
+    let script = remote_write_script(&rel);
+    let out = tauri::async_runtime::spawn_blocking(move || ssh_run(&host, &script, Some(&json)))
+        .await
+        .map_err(err)??;
+    if out.ok {
+        Ok(Some(out.stdout.trim().to_string()).filter(|s| !s.is_empty()))
+    } else {
+        Err(if out.stderr.is_empty() { "Writing on the server failed".to_string() } else { out.stderr })
+    }
+}
+
+// ------------------------------------------------------------------ saved files
+
+/// Which of these files still exist.
+#[tauri::command]
+fn files_exist(paths: Vec<String>) -> Vec<bool> {
+    paths.iter().map(|p| Path::new(p).is_file()).collect()
+}
+
+/// Opens the file's folder with the file selected.
+#[tauri::command]
+fn reveal_file(path: String) -> Result<(), String> {
+    let p = PathBuf::from(&path);
+    #[cfg(windows)]
+    {
+        std::process::Command::new("explorer").arg(format!("/select,{}", p.display())).spawn().map_err(err)?;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open").arg("-R").arg(&p).spawn().map_err(err)?;
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        std::process::Command::new("xdg-open").arg(p.parent().unwrap_or(&p)).spawn().map_err(err)?;
+    }
+    Ok(())
 }
 
 // ------------------------------------------------------------------ HTTP (AI calls)
@@ -286,6 +468,10 @@ pub fn run() {
             open_backups_folder,
             lmstudio_read,
             lmstudio_write_override,
+            remote_lmstudio_read,
+            remote_lmstudio_write,
+            files_exist,
+            reveal_file,
             http_request,
             settings_read,
             settings_write,
@@ -298,13 +484,27 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::{plain_file_name, safe_relative};
+    use super::{plain_file_name, safe_host, safe_relative, sh_quote};
 
     #[test]
     fn backup_names_stay_in_the_backups_folder() {
         assert_eq!(plain_file_name("Qwen/Qwen3-8B 2026-12-09 14-32"), "Qwen_Qwen3-8B 2026-12-09 14-32");
         assert_eq!(plain_file_name("../.."), "_");
         assert_eq!(plain_file_name("  "), "template");
+    }
+
+    #[test]
+    fn ssh_hosts_are_never_options() {
+        assert!(safe_host("jason@172.30.30.202").is_ok());
+        assert!(safe_host("my-box").is_ok());
+        assert!(safe_host("-oProxyCommand=x").is_err());
+        assert!(safe_host("a b").is_err());
+        assert!(safe_host("a;rm").is_err());
+    }
+
+    #[test]
+    fn shell_quoting_keeps_quotes_inside() {
+        assert_eq!(sh_quote("it's"), "'it'\\''s'");
     }
 
     #[test]

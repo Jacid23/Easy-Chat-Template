@@ -1,15 +1,10 @@
 import { useEffect, useRef, useState } from "react";
-import { parseMetadataCache, parseModelRef, readOverrideTemplate, repoFromLmStudioPath, searchModels, type LmStudioModel, type ModelHit } from "@ect/core";
+import { parseModelRef, searchModels, type ModelHit } from "@ect/core";
 import { Icon } from "../icons";
-import { isDesktop, readLmStudio } from "../platform";
-import { hfGet } from "../store";
-
-export interface LocalModel {
-  model: LmStudioModel;
-  repo: string | null;
-  overrideJson: string | null;
-  overrideTemplate: string | null;
-}
+import type { InstalledEntry, MachineState } from "../installed";
+import { isDesktop } from "../platform";
+import { hfGet, type SavedTemplate } from "../store";
+import { SavedList } from "./SavedList";
 
 const POPULAR = [
   { id: "Qwen/Qwen3-8B", label: "Qwen3 8B" },
@@ -27,15 +22,22 @@ export function StartScreen(props: {
   busy: string | null;
   error: string | null;
   onOpen: (input: string) => void;
-  onOpenLocal: (m: LocalModel) => void;
+  onOpenInstalled: (m: InstalledEntry) => void;
   onPaste: (text: string) => void;
+  installed: InstalledEntry[];
+  machines: MachineState[];
+  onRefreshInstalled: () => void;
+  onLinkMachines: () => void;
+  saved: SavedTemplate[];
+  missing: Set<string>;
+  onOpenSaved: (s: SavedTemplate) => void;
+  onRevealSaved: (s: SavedTemplate) => void;
+  onRemoveSaved: (s: SavedTemplate) => void;
 }) {
-  const { recent, busy, error, onOpen, onOpenLocal, onPaste } = props;
+  const { recent, busy, error, onOpen, onOpenInstalled, onPaste, installed, machines } = props;
   const [q, setQ] = useState("");
   const [hits, setHits] = useState<ModelHit[]>([]);
   const [active, setActive] = useState(-1);
-  const [local, setLocal] = useState<LocalModel[] | null>(null);
-  const [localErr, setLocalErr] = useState<string | null>(null);
   const [pasting, setPasting] = useState(false);
   const [pasted, setPasted] = useState("");
   const input = useRef<HTMLInputElement>(null);
@@ -57,31 +59,6 @@ export function StartScreen(props: {
       window.clearTimeout(t);
     };
   }, [q]);
-
-  useEffect(() => {
-    if (!isDesktop) return;
-    readLmStudio()
-      .then((raw) => {
-        if (!raw.cacheJson) {
-          setLocal([]);
-          return;
-        }
-        const overrides = new Map(raw.overrides.map((o) => [o.relPath, o.json]));
-        setLocal(
-          parseMetadataCache(raw.cacheJson, raw.modelsFolder).map((model) => {
-            const json = overrides.get(model.relPath) ?? null;
-            let tpl: string | null = null;
-            try {
-              tpl = json ? readOverrideTemplate(json) : null;
-            } catch {
-              tpl = null;
-            }
-            return { model, repo: repoFromLmStudioPath(model.relPath), overrideJson: json, overrideTemplate: tpl };
-          }),
-        );
-      })
-      .catch((e) => setLocalErr(e instanceof Error ? e.message : String(e)));
-  }, []);
 
   const submit = () => {
     if (active >= 0 && hits[active]) onOpen(hits[active].id);
@@ -157,21 +134,49 @@ export function StartScreen(props: {
         )}
         {error && <div className="error-banner" role="alert">{error}</div>}
 
+        {props.saved.length > 0 && (
+          <>
+            <div className="section-label"><Icon name="file" /> Your saved templates</div>
+            <SavedList
+              saved={props.saved}
+              missing={props.missing}
+              showModel
+              onOpen={props.onOpenSaved}
+              onReveal={isDesktop ? props.onRevealSaved : undefined}
+              onRemove={props.onRemoveSaved}
+            />
+          </>
+        )}
+
         {isDesktop && (
           <>
-            <div className="section-label"><Icon name="computer" /> In LM Studio on this computer</div>
-            {localErr ? (
-              <div className="hint">{localErr}</div>
-            ) : local === null ? (
-              <div className="hint">Looking…</div>
-            ) : local.length === 0 ? (
-              <div className="hint">No chat models found in LM Studio.</div>
+            <div className="section-label">
+              <Icon name="server" /> In LM Studio
+              <span className="machines">
+                {machines.map((m) => (
+                  <span key={m.where} className={`machine ${m.status}`} title={m.error ?? (m.status === "ok" ? `${m.count} models` : "Reading…")}>
+                    {m.status === "loading" ? <span className="spinner" /> : <Icon name={m.status === "ok" ? "check" : "alert"} />}
+                    {m.label}
+                  </span>
+                ))}
+                <button className="btn subtle small" onClick={props.onRefreshInstalled} title="Read the model lists again"><Icon name="reset" /></button>
+                <button className="btn subtle small" onClick={props.onLinkMachines}><Icon name="link" /> Link machines</button>
+              </span>
+            </div>
+            {machines.filter((m) => m.status === "error").map((m) => (
+              <div key={m.where} className="hint">{m.label}: {m.error}</div>
+            ))}
+            {installed.length === 0 ? (
+              <div className="hint">{machines.some((m) => m.status === "loading") ? "Looking…" : "No chat models found in LM Studio."}</div>
             ) : (
               <div className="local-list">
-                {local.map((m) => (
-                  <button key={m.model.relPath} className="result" onClick={() => onOpenLocal(m)} disabled={busy !== null}>
-                    <span className="rid">{m.repo ?? m.model.name}</span>
-                    <span className="rmeta">{m.overrideTemplate ? "your template · " : ""}{m.model.relPath.split("/").pop()}</span>
+                {installed.map((m) => (
+                  <button key={m.relPath} className="result" onClick={() => onOpenInstalled(m)} disabled={busy !== null}>
+                    <span className="rid">{m.repo ?? m.name}</span>
+                    <span className="rmeta">
+                      {m.places.some((p) => p.overrideTemplate) ? "your template · " : ""}
+                      {m.places.map((p) => p.label).join(" + ")}
+                    </span>
                   </button>
                 ))}
               </div>

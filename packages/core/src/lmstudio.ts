@@ -96,3 +96,66 @@ export function clearOverrideTemplate(existingJson: string): string {
   if (data.operation) data.operation.fields = data.operation.fields.filter((f) => f.key !== "llm.prediction.promptTemplate");
   return JSON.stringify(data, null, 2);
 }
+
+/** What the desktop app reads from LM Studio, on this computer or on another machine. */
+export interface LmStudioRawFiles {
+  lmstudioDir: string;
+  modelsFolder: string;
+  cacheJson: string | null;
+  overrides: Array<{ relPath: string; json: string }>;
+  /** Model files that exist, relative to the models folder (the cache also lists deleted ones). */
+  files?: string[];
+}
+
+/** A chat model that is really there, with its LM Studio settings file and any template set in it. */
+export interface InstalledModel {
+  model: LmStudioModel;
+  overrideJson: string | null;
+  overrideTemplate: string | null;
+}
+
+export function installedModels(raw: LmStudioRawFiles): InstalledModel[] {
+  if (!raw.cacheJson) return [];
+  const present = raw.files ? new Set(raw.files.map((f) => f.replace(/\\/g, "/"))) : null;
+  const overrides = new Map(raw.overrides.map((o) => [o.relPath, o.json]));
+  return parseMetadataCache(raw.cacheJson, raw.modelsFolder)
+    .filter((m) => !present || present.has(m.relPath))
+    .map((model) => {
+      const json = overrides.get(model.relPath) ?? null;
+      let tpl: string | null = null;
+      try {
+        tpl = json ? readOverrideTemplate(json) : null;
+      } catch {
+        tpl = null;
+      }
+      return { model, overrideJson: json, overrideTemplate: tpl };
+    });
+}
+
+/**
+ * Splits the text another machine sends back (sections that start with `@@ECT <name>` lines) into the
+ * same shape as the local read. JSON never has a line starting with `@@ECT`, so the split is safe.
+ */
+export function parseRemoteDump(text: string): LmStudioRawFiles {
+  const out: LmStudioRawFiles = { lmstudioDir: "", modelsFolder: "", cacheJson: null, overrides: [] };
+  let settings = "";
+  const parts = text.split(/^@@ECT /m).slice(1);
+  for (const part of parts) {
+    const nl = part.indexOf("\n");
+    const head = nl < 0 ? part : part.slice(0, nl);
+    const body = nl < 0 ? "" : part.slice(nl + 1).trim();
+    if (head === "dir") out.lmstudioDir = body;
+    else if (head === "settings") settings = body;
+    else if (head === "cache") out.cacheJson = body || null;
+    else if (head.startsWith("override ") && body) out.overrides.push({ relPath: head.slice(9).replace(/\.json$/, ""), json: body });
+    else if (head === "files") out.files = body.split("\n").map((l) => l.trim()).filter(Boolean);
+  }
+  let folder: unknown;
+  try {
+    folder = settings ? (JSON.parse(settings) as { downloadsFolder?: unknown }).downloadsFolder : undefined;
+  } catch {
+    folder = undefined;
+  }
+  out.modelsFolder = typeof folder === "string" && folder ? folder : `${out.lmstudioDir}/models`;
+  return out;
+}
