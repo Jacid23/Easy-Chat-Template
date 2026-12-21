@@ -175,13 +175,14 @@ describe("saved file names", () => {
     return thinkingTag(p, (it) => (it.name in changed ? (changed[it.name] as never) : it.defaultValue));
   };
 
-  it("says how thinking is set, using the current value", () => {
-    expect(tag("qwen3-8b")).toBe("think_on");
+  it("names thinking only when it's one of the changes", () => {
+    expect(tag("qwen3-8b")).toBeNull();
     expect(tag("qwen3-8b", { enable_thinking: false })).toBe("think_off");
-    expect(tag("gpt-oss-20b")).toBe("think_medium");
+    expect(tag("gemma-4-31b-it", { enable_thinking: true })).toBe("think_on");
+    expect(tag("gpt-oss-20b")).toBeNull();
     expect(tag("gpt-oss-20b", { reasoning_effort: "low" })).toBe("think_low");
-    expect(tag("qwen4-35b-a3b")).toBe("think_high");
-    expect(tag("davidau-inkling-heretic-50x")).toBe("think_xultra");
+    expect(tag("qwen4-35b-a3b", { reasoning_effort: "xhigh" })).toBe("think_xhigh");
+    expect(tag("davidau-inkling-heretic-50x", { reasoning_effort: "high" })).toBe("think_high");
     expect(tag("dolphin-mistral-24b-venice")).toBeNull();
   });
 

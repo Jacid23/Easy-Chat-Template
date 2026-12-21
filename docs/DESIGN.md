@@ -137,11 +137,10 @@ original the model maker published:
    `%APPDATA%\io.github.jacid23.easychattemplate\backups\` on Windows, the app-data folder on Mac and
    Linux. It's named after the model plus the date and time, with a `.source.json` beside it recording
    the repo, commit and file. *Menu → Open backups folder* opens it.
-3. **Save** writes the **new** template wherever you choose. The suggested name says how many changes
-   it has and how thinking is set, since almost every model has that option: `<model> 3c_think_low.jinja`
-   (3 changes, thinking level Low), `think_off` when thinking is switched off, `think_on` when it's on
-   with no level, and just `<model> 2c.jinja` for a model without a thinking option. The tag shows the
-   current setting even if it wasn't one of the changes.
+3. **Save** writes the **new** template wherever you choose. The suggested name is short and says what
+   changed: the number of changes, and the thinking setting when it's one of them, since almost every
+   model has that option. `<model> 3c_think_low.jinja` = thinking set to Low plus 2 other changes;
+   `think_off` / `think_on` for the on/off switch; `<model> 2c.jinja` = 2 changes, thinking untouched.
 
 Template files are small (the largest seen is 244 KB), so keeping every backup costs nothing.
 

@@ -697,9 +697,9 @@ function rank(it: Item): number {
 }
 
 /**
- * The thinking part of a saved file's name: "think_low", "think_off", "think_on", or null when the
- * template has no thinking option. Looks at the current value (changed or not), because almost every
- * model has this and it's what people switch between.
+ * The thinking part of a saved file's name: "think_low", "think_off" or "think_on" when thinking is one
+ * of the changes, else null. Almost every model has this option, so the name says it, and the change
+ * count tells how many other changes there are: "3c_think_low" = thinking set to Low plus 2 others.
  */
 export function thinkingTag(p: Presentation, valueOf: (it: Item) => EditValue | undefined): string | null {
   const items = p.categories.flatMap((c) => c.items);
@@ -707,11 +707,12 @@ export function thinkingTag(p: Presentation, valueOf: (it: Item) => EditValue | 
   const effort =
     items.find((it) => it.category === "thinking" && it.control.type === "slider") ??
     items.find((it) => it.target.kind === "default" && /effort|reason|think/i.test(it.name) && (it.control.type === "cards" || it.control.type === "segmented"));
+  const changed = (it: Item | undefined) => Boolean(it) && JSON.stringify(valueOf(it!)) !== JSON.stringify(it!.defaultValue);
   const on = toggle ? valueOf(toggle) : undefined;
-  if (on === false) return "think_off";
+  if (changed(toggle) && on === false) return "think_off";
   const level = effort ? valueOf(effort) : undefined;
-  if (typeof level === "string" && isEffortWord(level)) return `think_${level.toLowerCase().replace(/[^a-z0-9-]+/g, "-")}`;
-  if (on === true) return "think_on";
+  if (changed(effort) && typeof level === "string" && isEffortWord(level)) return `think_${level.toLowerCase().replace(/[^a-z0-9-]+/g, "-")}`;
+  if (changed(toggle) && on === true) return "think_on";
   return null;
 }
 
