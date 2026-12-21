@@ -40,13 +40,22 @@ export function StartScreen(props: {
   const [active, setActive] = useState(-1);
   const [pasting, setPasting] = useState(false);
   const [pasted, setPasted] = useState("");
+  /** On the desktop the search box searches your installed models; Hugging Face only when asked. */
+  const [hfOn, setHfOn] = useState(!isDesktop);
   const input = useRef<HTMLInputElement>(null);
+  const words = q.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const shownInstalled = words.length
+    ? installed.filter((m) => {
+        const hay = `${m.repo ?? ""} ${m.name} ${m.relPath} ${m.places.map((p) => p.label).join(" ")}`.toLowerCase();
+        return words.every((w) => hay.includes(w));
+      })
+    : installed;
 
   useEffect(() => input.current?.focus(), []);
 
   useEffect(() => {
     const text = q.trim();
-    if (text.length < 2 || parseModelRef(text)) {
+    if (text.length < 2 || parseModelRef(text) || !hfOn) {
       setHits([]);
       return;
     }
@@ -58,13 +67,57 @@ export function StartScreen(props: {
       live = false;
       window.clearTimeout(t);
     };
-  }, [q]);
+  }, [q, hfOn]);
 
   const submit = () => {
     if (active >= 0 && hits[active]) onOpen(hits[active].id);
     else if (parseModelRef(q)) onOpen(q);
+    else if (isDesktop && !hfOn && shownInstalled[0]) onOpenInstalled(shownInstalled[0]);
     else if (hits[0]) onOpen(hits[0].id);
   };
+  const recentLabel = (r: string) => (r.split("/").length > 2 ? r.split("/")[1] : r);
+
+  const installedSection = isDesktop && (
+    <>
+      <div className="section-label">
+        <Icon name="server" /> In LM Studio
+        <span className="machines">
+          {machines.map((m) => (
+            <span key={m.where} className={`machine ${m.status}`} title={m.error ?? (m.status === "ok" ? `${m.count} models` : "Reading…")}>
+              {m.status === "loading" ? <span className="spinner" /> : <Icon name={m.status === "ok" ? "check" : "alert"} />}
+              {m.label}
+            </span>
+          ))}
+          <button className="btn subtle small" onClick={props.onRefreshInstalled} title="Read the model lists again"><Icon name="reset" /></button>
+          <button className="btn subtle small" onClick={props.onLinkMachines}><Icon name="link" /> Link machines</button>
+        </span>
+      </div>
+      {machines.filter((m) => m.status === "error").map((m) => (
+        <div key={m.where} className="hint">{m.label}: {m.error}</div>
+      ))}
+      {shownInstalled.length === 0 ? (
+        <div className="hint">
+          {machines.some((m) => m.status === "loading")
+            ? "Looking…"
+            : words.length
+              ? `None of your models match "${q.trim()}".`
+              : "No chat models found in LM Studio."}
+        </div>
+      ) : (
+        <div className="local-list">
+          {shownInstalled.map((m) => (
+            <button key={m.relPath} className="result" onClick={() => onOpenInstalled(m)} disabled={busy !== null}>
+              <span className="rid">{m.repo ?? m.name}</span>
+              <span className="rmeta">
+                {m.places.some((p) => p.overrideTemplate) ? "your template · " : ""}
+                {m.places.map((p) => p.label).join(" + ")}
+              </span>
+            </button>
+          ))}
+        </div>
+      )}
+    </>
+  );
 
   return (
     <div className="start">
@@ -96,15 +149,18 @@ export function StartScreen(props: {
           <input
             ref={input}
             className="field"
-            placeholder="Search for a model, or paste its Hugging Face link"
+            placeholder={isDesktop ? "Search your models in LM Studio" : "Search for a model, or paste its Hugging Face link"}
             value={q}
-            onChange={(e) => setQ(e.target.value)}
+            onChange={(e) => {
+              setQ(e.target.value);
+              if (isDesktop && !e.target.value.trim()) setHfOn(false);
+            }}
             onKeyDown={(e) => {
               if (e.key === "Enter") submit();
               else if (e.key === "ArrowDown") setActive((a) => Math.min(hits.length - 1, a + 1));
               else if (e.key === "ArrowUp") setActive((a) => Math.max(-1, a - 1));
             }}
-            aria-label="Model name or Hugging Face link"
+            aria-label={isDesktop ? "Search your models" : "Model name or Hugging Face link"}
             disabled={busy !== null}
           />
         </div>
@@ -117,6 +173,7 @@ export function StartScreen(props: {
             </button>
           </div>
         )}
+        {isDesktop && hfOn && hits.length > 0 && !busy && <div className="section-label"><Icon name="download" /> On Hugging Face</div>}
         {hits.length > 0 && !busy && (
           <div className="results" role="listbox">
             {hits.map((h, i) => (
@@ -134,6 +191,13 @@ export function StartScreen(props: {
         )}
         {error && <div className="error-banner" role="alert">{error}</div>}
 
+        {installedSection}
+        {isDesktop && q.trim().length >= 2 && !hfOn && !parseModelRef(q) && (
+          <button className="link hf-more" onClick={() => setHfOn(true)}>
+            <Icon name="search" /> Not downloaded yet? Search Hugging Face for “{q.trim()}”
+          </button>
+        )}
+
         {props.saved.length > 0 && (
           <>
             <div className="section-label"><Icon name="file" /> Your saved templates</div>
@@ -148,54 +212,18 @@ export function StartScreen(props: {
           </>
         )}
 
-        {isDesktop && (
-          <>
-            <div className="section-label">
-              <Icon name="server" /> In LM Studio
-              <span className="machines">
-                {machines.map((m) => (
-                  <span key={m.where} className={`machine ${m.status}`} title={m.error ?? (m.status === "ok" ? `${m.count} models` : "Reading…")}>
-                    {m.status === "loading" ? <span className="spinner" /> : <Icon name={m.status === "ok" ? "check" : "alert"} />}
-                    {m.label}
-                  </span>
-                ))}
-                <button className="btn subtle small" onClick={props.onRefreshInstalled} title="Read the model lists again"><Icon name="reset" /></button>
-                <button className="btn subtle small" onClick={props.onLinkMachines}><Icon name="link" /> Link machines</button>
-              </span>
-            </div>
-            {machines.filter((m) => m.status === "error").map((m) => (
-              <div key={m.where} className="hint">{m.label}: {m.error}</div>
-            ))}
-            {installed.length === 0 ? (
-              <div className="hint">{machines.some((m) => m.status === "loading") ? "Looking…" : "No chat models found in LM Studio."}</div>
-            ) : (
-              <div className="local-list">
-                {installed.map((m) => (
-                  <button key={m.relPath} className="result" onClick={() => onOpenInstalled(m)} disabled={busy !== null}>
-                    <span className="rid">{m.repo ?? m.name}</span>
-                    <span className="rmeta">
-                      {m.places.some((p) => p.overrideTemplate) ? "your template · " : ""}
-                      {m.places.map((p) => p.label).join(" + ")}
-                    </span>
-                  </button>
-                ))}
-              </div>
-            )}
-          </>
-        )}
-
         {recent.length > 0 && (
           <>
             <div className="section-label">Recent</div>
             <div className="chips">
               {recent.map((r) => (
-                <button key={r} className="chip" onClick={() => onOpen(r)} disabled={busy !== null}>{r}</button>
+                <button key={r} className="chip" onClick={() => onOpen(r)} title={r} disabled={busy !== null}>{recentLabel(r)}</button>
               ))}
             </div>
           </>
         )}
 
-        <div className="section-label">Popular to try</div>
+        <div className="section-label">{isDesktop ? "Not downloaded yet? Popular on Hugging Face" : "Popular to try"}</div>
         <div className="chips">
           {POPULAR.map((p) => (
             <button key={p.id} className="chip" onClick={() => onOpen(p.id)} title={p.id} disabled={busy !== null}>{p.label}</button>

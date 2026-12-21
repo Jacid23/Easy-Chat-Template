@@ -15,6 +15,7 @@ export interface LinkedServer {
 export type SavedOrigin =
   | { kind: "hf"; repo: string; sha: string; file: string; templateName?: string }
   | { kind: "local-file"; path: string }
+  | { kind: "lmstudio"; relPath: string; machine: string }
   | { kind: "pasted" };
 
 /** A template saved from the app: enough to reopen it with every change in place. */

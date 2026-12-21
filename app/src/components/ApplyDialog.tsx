@@ -16,13 +16,14 @@ const placeKey = (p: Place) => `${p.where}:${p.model.relPath}`;
  */
 export function ApplyDialog(props: {
   places: Place[];
-  template: string;
-  restore?: boolean;
+  /** The template to write, or null to remove the custom template (back to the model's own). */
+  template: string | null;
   onWritten: (place: Place, json: string, template: string | null) => void;
   onClose: () => void;
 }) {
-  const { places, template, restore, onWritten, onClose } = props;
-  const shown = restore ? places.filter((p) => p.overrideTemplate) : places;
+  const { places, template, onWritten, onClose } = props;
+  const restore = template === null;
+  const shown = places;
   const [ticked, setTicked] = useState<Set<string>>(() => new Set(shown.map(placeKey)));
   const [working, setWorking] = useState(false);
   const [outcomes, setOutcomes] = useState<Outcome[] | null>(null);
@@ -33,11 +34,11 @@ export function ApplyDialog(props: {
     const results: Outcome[] = [];
     for (const place of shown.filter((p) => ticked.has(placeKey(p)))) {
       try {
-        const json = restore ? clearOverrideTemplate(place.overrideJson ?? "{}") : writeOverrideTemplate(place.overrideJson, template);
+        const json = template === null ? clearOverrideTemplate(place.overrideJson ?? "{}") : writeOverrideTemplate(place.overrideJson, template);
         const backup = place.host
           ? await writeRemoteOverride(place.host, place.model.relPath, json)
           : await writeLmStudioOverride(place.model.relPath, json);
-        onWritten(place, json, restore ? null : template);
+        onWritten(place, json, template);
         results.push({ place, ok: true, text: backup ? "Done. Its previous settings file was kept as a backup." : "Done." });
       } catch (e) {
         results.push({ place, ok: false, text: e instanceof Error ? e.message : String(e) });
@@ -52,7 +53,7 @@ export function ApplyDialog(props: {
 
   return (
     <Modal
-      title={restore ? "Use the model's own template again" : "Apply to LM Studio"}
+      title="Apply to LM Studio"
       onClose={onClose}
       footer={
         outcomes ? (
@@ -61,7 +62,7 @@ export function ApplyDialog(props: {
           <>
             <button className="btn" onClick={onClose}>Cancel</button>
             <button className="btn primary" disabled={working || ticked.size === 0} onClick={() => void run()}>
-              {working ? <><span className="spinner" /> Writing…</> : restore ? "Put it back" : `Apply to ${ticked.size === shown.length && shown.length > 1 ? "all" : ticked.size}`}
+              {working ? <><span className="spinner" /> Writing…</> : `Apply to ${ticked.size === shown.length && shown.length > 1 ? "all" : ticked.size}`}
             </button>
           </>
         )
@@ -71,8 +72,8 @@ export function ApplyDialog(props: {
         <>
           <p className="hint" style={{ marginTop: 0 }}>
             {restore
-              ? "LM Studio will use the template inside the model file again on these machines."
-              : "The new template goes into LM Studio's settings for this model, the same place LM Studio's own Prompt Template setting saves to."}
+              ? "Everything is back to the model's defaults, so the custom template is taken out and LM Studio uses the model's own template again."
+              : "The new template goes into LM Studio's settings for this model, the same place LM Studio's own Chat Template setting saves to."}
           </p>
           <div className="place-list">
             {shown.map((p) => (
@@ -91,7 +92,7 @@ export function ApplyDialog(props: {
                 />
                 <Icon name={p.host ? "server" : "computer"} />
                 <span className="pname">{label(p)}</span>
-                {p.overrideTemplate && !restore && <span className="pmeta">has a template set now</span>}
+                <span className="pmeta">{p.overrideTemplate ? "has a custom template now" : "uses the model's own now"}</span>
               </label>
             ))}
           </div>

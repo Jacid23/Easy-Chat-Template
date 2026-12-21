@@ -45,11 +45,12 @@ keep backups.
 
 ## How to use it
 
-1. **Pick a model.** Type its name (for example `qwen3 8b`) and choose from the list, paste a Hugging Face
-   link, or click a model under *In LM Studio* (this computer, plus any machines you link in *Settings*).
+1. **Pick a model.** Search your models in LM Studio (this computer, plus any machines you link in
+   *Settings*). The settings start from what LM Studio uses for that model now. For a model you haven't
+   downloaded, search Hugging Face or paste its link.
 2. **Go through the categories** on the left. Hover ⓘ on anything you're unsure about.
-3. **Change what you want.** A purple *Changed* tag shows what you've touched; reset any setting with one
-   click.
+3. **Change what you want.** A *Changed* tag shows what differs from LM Studio; reset any setting with one
+   click. The note under each option shows the model's own default.
 4. **Check the line at the bottom.** It should say *Tested*.
 5. **Save new template**, **Copy**, or **Apply to LM Studio**. You can also paste it into LM Studio under
    *My Models → model settings → Prompt Template*, or use it with llama.cpp via `--chat-template-file`.

@@ -772,3 +772,21 @@ export function verdict(report: VerifyReport | null, mode: Mode): { ok: boolean;
   if (mode === "easy") return { ok: true, text: fixed ? `Tested: works, and fixes ${fixed} problem${fixed > 1 ? "s" : ""}.` : "Tested: everything still works." };
   return { ok: true, text: `Verified: ${report.summary}.` };
 }
+
+/**
+ * Best guess at the changes that turn `original` into `current` when `current` wasn't written by this
+ * app: settings and values found under the same name in both, plus the LM Studio syntax fix when the
+ * original needs it and `current` doesn't. Text changes can't be matched this way.
+ */
+export function changesByName(original: Presentation, current: Presentation): Edit[] {
+  const cur = new Map(current.categories.flatMap((c) => c.items).map((i) => [i.key, i]));
+  const out: Edit[] = [];
+  for (const it of original.categories.flatMap((c) => c.items)) {
+    if (it.target.kind !== "default" && it.target.kind !== "constant") continue;
+    const c = cur.get(it.key);
+    if (!c || c.defaultValue === undefined || JSON.stringify(c.defaultValue) === JSON.stringify(it.defaultValue)) continue;
+    out.push(makeEdit(it.target, c.defaultValue));
+  }
+  if (original.notices.some((n) => n.id === "compat") && !current.notices.some((n) => n.id === "compat")) out.push({ kind: "compat" });
+  return out;
+}

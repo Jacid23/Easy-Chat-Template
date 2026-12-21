@@ -12,3 +12,4 @@ export * from "./ai";
 export * from "./lmstudio";
 export * from "./present";
 export * from "./hf";
+export * from "./stamp";

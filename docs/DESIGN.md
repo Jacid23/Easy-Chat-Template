@@ -109,26 +109,40 @@ The flash comes from **shape, type and motion, not extra colors**:
 - Pages, rows and tiles animate in. Motion is short, and all of it turns off when the system asks for
   reduced motion.
 
-## 5. Default tag
+## 5. Model default: a note, not a setting
 
-Every control marks the **original template's value** with a *Default* tag: a chip in the row, a label
-under the slider stop, a dot on the segmented button, a badge on the card. After a change, the row shows
-*Changed*, *Default: X* and a one-click reset. "Default" always means the model maker's original.
+Under every option is a small note with **the model's own value** ("Model default: High"). It's there
+for you to see, nothing more: no Default badges on the controls, and nothing is ever applied from it.
+"Default" means the template built into the model file, which is what LM Studio runs when nothing is
+changed. A row is marked *Changed* when it differs from **what LM Studio uses now**, and its reset button
+goes back to that.
 
-## 6. Where templates come from
+## 6. Where templates come from: LM Studio first
 
-You don't drop files in. **The template is pulled from the model's Hugging Face repo**, so it's always the
-original the model maker published:
+Most people download a model first, so the app starts from **the models installed in LM Studio**, on this
+computer and on linked machines, and always from what LM Studio uses for them now:
 
-- search by name, or paste a model ID or Hugging Face link
+- the search box searches your installed models (name, publisher, file, machine)
+- the model's default is the template built into the model file (no internet needed)
+- what LM Studio uses now is its custom template for that model, if one is set; the controls start there
+- the app reads its own templates back exactly: every template it writes carries a short comment at the
+  end (`{# easy-chat-template:v1:… #}`) recording the original and the changes. Jinja skips comments, so
+  the model sees nothing, and the output is identical with or without it
+- a custom template made elsewhere is matched by setting name; when that can't explain all of it, the
+  app says so, and applying replaces it
+- changes, *Undo all* and **Apply** work against what LM Studio has now. Setting everything back to the
+  model's defaults and applying removes the custom template, so LM Studio is back to stock
+- when copies on different machines use different templates, the app says which has what
+
+**Hugging Face is secondary**: for models you haven't downloaded ("Not downloaded yet? Search Hugging
+Face"), and in the browser version, which can't reach LM Studio. Opening a Hugging Face model you already
+have installed opens the installed one. From Hugging Face:
+
 - GGUF repos: the template comes from the GGUF header (via the Hugging Face API, no model download)
 - other repos: `chat_template.jinja`, `chat_template.json` or `tokenizer_config.json`
 - pinned to the exact commit, which is recorded with the backup
 - gated models (Llama, Gemma…) need a free Hugging Face token, set in Settings
-- LM Studio models: LM Studio's folders are named after the repo, so picking an installed model pulls
-  that repo's original. If Hugging Face can't be reached, the template inside the model file is used,
-  and the app says so.
-- Pasting a template is only a fallback, for models that aren't on Hugging Face.
+- Pasting a template is the last fallback, for models that aren't on Hugging Face.
 
 ## 7. Files: original, backup, new
 

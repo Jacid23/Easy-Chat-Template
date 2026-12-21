@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  detectFamily, editKey, saveFileName, thinkingTag, fetchTemplate, HfError, makeEdit, parseModelRef, present, snippetFor, verdict,
+  changesByName, changesFromStamp, detectFamily, editKey, removeStamp, saveFileName, stampTemplate, thinkingTag, fetchTemplate, makeEdit, parseModelRef, present, snippetFor, verdict,
   type Analysis, type CategoryId, type Edit, type EditValue, type Family, type FetchedTemplate, type Item, type Mode,
 } from "@ect/core";
 import { DEFAULT_AI, type AiSettings } from "./ai-clients";
@@ -22,6 +22,7 @@ import { TemplatesView } from "./components/TemplatesView";
 type Origin =
   | { kind: "hf"; repo: string; sha: string; file: FetchedTemplate["source"]; templateName?: string }
   | { kind: "local-file"; path: string }
+  | { kind: "lmstudio"; relPath: string; machine: string }
   | { kind: "pasted" };
 
 interface Doc {
@@ -34,10 +35,19 @@ interface Doc {
   relPath?: string;
   /** The saved template it was reopened from, if any. */
   savedId?: string;
+  /**
+   * What LM Studio uses for this model now: its custom template, or null for the model's own.
+   * Undefined when the document isn't tied to LM Studio.
+   */
+  current?: string | null;
+  /** Changes to start with instead of LM Studio's (a reopened save). */
+  initialEdits?: Edit[];
 }
 
 /** A stable text form of the edits, to tell whether anything changed since the last save. */
 const editsKey = (edits: Record<string, Edit>) => JSON.stringify(Object.keys(edits).sort().map((k) => [k, edits[k]]));
+const byKey = (list: Edit[]) => Object.fromEntries(list.map((e) => [editKey(e), e]));
+const sameEdit = (a: Edit | undefined, b: Edit | undefined) => JSON.stringify(a) === JSON.stringify(b);
 const folderOf = (path: string) => path.replace(/[\\/][^\\/]*$/, "");
 
 type Page = CategoryId | "templates";
@@ -64,7 +74,12 @@ export function App() {
   const [dialog, setDialog] = useState<"settings" | "machines" | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [cleanKey, setCleanKey] = useState("");
-  const [applying, setApplying] = useState<"apply" | "restore" | null>(null);
+  const [applying, setApplying] = useState(false);
+  /** The changes LM Studio has now (empty when it uses the model's own template, or for other sources). */
+  const [baseline, setBaseline] = useState<Record<string, Edit>>({});
+  const [lmReady, setLmReady] = useState(true);
+  /** False when LM Studio's template has changes this app couldn't read. */
+  const [lmExact, setLmExact] = useState(true);
   const [confirmLeave, setConfirmLeave] = useState<(() => void) | null>(null);
   const [missing, setMissing] = useState<Set<string>>(new Set());
   const [menu, setMenu] = useState(false);
@@ -107,8 +122,12 @@ export function App() {
   const startDoc = useCallback(
     async (next: Doc) => {
       setDoc(next);
-      setEdits({});
-      setCleanKey("");
+      const start = next.current === undefined && next.initialEdits ? byKey(next.initialEdits) : {};
+      setEdits(start);
+      setBaseline({});
+      setLmExact(true);
+      setLmReady(next.current === undefined);
+      setCleanKey(editsKey(start));
       setResult(null);
       setAnalysis(null);
       setLoadError(null);
@@ -134,9 +153,37 @@ export function App() {
     return { ...f, bosToken: bos ?? f.bosToken, eosToken: eos ?? f.eosToken };
   };
 
+  const openInstalled = useCallback(
+    (entry: InstalledEntry) => {
+      const place = entry.places[0];
+      const m = place.model;
+      if (!m.embeddedTemplate) {
+        setLoadError("That model file doesn't include a chat template.");
+        return;
+      }
+      updateSettings({ recent: [entry.relPath, ...settings.recent.filter((r) => r !== entry.relPath)].slice(0, 8) });
+      void startDoc({
+        template: m.embeddedTemplate,
+        family: familyFor(m.embeddedTemplate, m.bosToken, m.eosToken),
+        origin: { kind: "lmstudio", relPath: m.relPath, machine: place.label },
+        name: entry.repo ?? m.name,
+        relPath: entry.relPath,
+        current: place.overrideTemplate,
+      });
+    },
+    [startDoc, updateSettings, settings.recent],
+  );
+
   const openRepo = useCallback(
-    async (input: string, entry?: InstalledEntry) => {
+    async (input: string) => {
+      // A model that's installed opens from LM Studio, with what LM Studio uses now.
+      const lower = input.trim().toLowerCase();
       const ref = parseModelRef(input);
+      const have = installed.entries.find((e) => e.relPath.toLowerCase() === lower || (ref && e.repo?.toLowerCase() === ref.repo.toLowerCase()));
+      if (have) {
+        openInstalled(have);
+        return;
+      }
       if (!ref) {
         setLoadError("Type a model name and pick it from the list, or paste a link like huggingface.co/Qwen/Qwen3-8B.");
         return;
@@ -152,46 +199,15 @@ export function App() {
           family: familyFor(t.template, t.bosToken, t.eosToken),
           origin: { kind: "hf", repo: t.repo, sha: t.sha, file: t.source, templateName: t.templateName },
           name: t.repo,
-          relPath: entry?.relPath,
         });
         if (t.otherTemplates.length) notify(`This model also has: ${t.otherTemplates.join(", ")}. Showing the default one.`);
       } catch (e) {
-        const m = entry?.places[0]?.model;
-        if (entry && m?.embeddedTemplate && e instanceof HfError && e.code !== "gated") {
-          await startDoc({
-            template: m.embeddedTemplate,
-            family: familyFor(m.embeddedTemplate, m.bosToken, m.eosToken),
-            origin: { kind: "local-file", path: m.relPath },
-            name: entry.repo ?? m.name,
-            relPath: entry.relPath,
-          });
-          notify(
-            e.code === "not-found"
-              ? "This model isn't on Hugging Face under that name, so this uses the template inside the model file."
-              : "Hugging Face wasn't reachable, so this uses the template inside the model file.",
-          );
-          return;
-        }
         setBusy(null);
         setLoadError(e instanceof Error ? e.message : String(e));
       }
     },
-    [startDoc, notify, updateSettings, settings.recent],
+    [startDoc, notify, updateSettings, settings.recent, installed.entries, openInstalled],
   );
-
-  const openInstalled = (entry: InstalledEntry) => {
-    const m = entry.places[0].model;
-    if (entry.repo) void openRepo(entry.repo, entry);
-    else if (m.embeddedTemplate) {
-      void startDoc({
-        template: m.embeddedTemplate,
-        family: familyFor(m.embeddedTemplate, m.bosToken, m.eosToken),
-        origin: { kind: "local-file", path: m.relPath },
-        name: m.name,
-        relPath: entry.relPath,
-      });
-    } else setLoadError("That model file doesn't include a chat template.");
-  };
 
   const openPasted = (text: string) => {
     const t = extractTemplate(text, "Pasted template").template;
@@ -218,6 +234,7 @@ export function App() {
         notify("The original this was made from wasn't kept, so it can't be reopened with its changes.");
         return;
       }
+      const here = placesFor(installed.entries, rec.model, rec.relPath);
       void startDoc({
         template,
         family: familyFor(template, rec.bosToken, rec.eosToken),
@@ -225,10 +242,8 @@ export function App() {
         name: rec.model,
         relPath: rec.relPath,
         savedId: rec.id,
-      }).then(() => {
-        const restored = Object.fromEntries(rec.edits.map((e) => [editKey(e), e]));
-        setEdits(restored);
-        setCleanKey(editsKey(restored));
+        current: here.length ? here[0].overrideTemplate : undefined,
+        initialEdits: rec.edits,
       });
     });
 
@@ -256,6 +271,42 @@ export function App() {
   useEffect(() => {
     if (presentation) setPage(presentation.categories[0]?.info.id ?? "templates");
   }, [presentation]);
+
+  // Read what LM Studio uses now into the controls.
+  useEffect(() => {
+    if (!doc || doc.current === undefined || !presentation || !analysis || lmReady) return;
+    let live = true;
+    (async () => {
+      let base: Edit[] = [];
+      let exact = true;
+      const cur = doc.current ? removeStamp(doc.current) : null;
+      if (cur !== null && cur !== doc.template) {
+        const stamped = changesFromStamp(doc.template, doc.current!);
+        if (stamped) base = stamped;
+        else {
+          const other = present(await analyzeAsync(cur, doc.family), () => "");
+          base = changesByName(presentation, other);
+          const r = base.length ? await editAsync(doc.template, base, analysis.family) : null;
+          exact = (r?.edited ?? doc.template) === cur;
+        }
+      }
+      if (!live) return;
+      const b = byKey(base);
+      const start = doc.initialEdits ? byKey(doc.initialEdits) : b;
+      setBaseline(b);
+      setLmExact(exact);
+      setEdits(start);
+      setCleanKey(editsKey(start));
+      setLmReady(true);
+    })().catch((e) => {
+      if (!live) return;
+      notify(`Couldn't read LM Studio's settings for this model: ${e instanceof Error ? e.message : String(e)}`);
+      setLmReady(true);
+    });
+    return () => {
+      live = false;
+    };
+  }, [doc, presentation, analysis, lmReady, notify]);
 
   const editList = useMemo(() => Object.values(edits), [edits]);
   useEffect(() => {
@@ -305,14 +356,22 @@ export function App() {
       return next;
     });
 
-  const edited = result?.edited ?? doc?.template ?? "";
-  const changeCount = editList.length;
-  const dirty = changeCount > 0 && editsKey(edits) !== cleanKey;
+  const edited = editList.length === 0 ? doc?.template ?? "" : result?.edited ?? doc?.template ?? "";
+  /** What gets written: the new template with the app's note, or the model's own template when nothing is changed. */
+  const output = doc && editList.length ? stampTemplate(edited, doc.template, editList) : doc?.template ?? "";
+  // Changes are counted against what LM Studio has now (or the original, for other sources).
+  const changedKeys = [...new Set([...Object.keys(edits), ...Object.keys(baseline)])].filter((k) => !sameEdit(edits[k], baseline[k]));
+  const changeCount = changedKeys.length;
+  const dirty = editsKey(edits) !== cleanKey;
   const dirtyRef = useRef(dirty);
   dirtyRef.current = dirty;
   const compatNotice = presentation?.notices.find((n) => n.id === "compat");
   const unreadableOutput = Boolean(compatNotice?.fix && !fixApplied(compatNotice.fix.edits));
-  const tested = testing ? null : verdict(result?.report ?? null, mode);
+  const tested = testing
+    ? null
+    : editList.length === 0 && changeCount > 0
+      ? { ok: true, text: mode === "easy" ? "Back to the model's own template." : "No edits: LM Studio's custom template will be removed." }
+      : verdict(result?.report ?? null, mode);
   // The new template must load in LM Studio: until the syntax fix is on, say so instead of "works".
   const v = tested && unreadableOutput
     ? { ok: false, text: mode === "easy" ? "LM Studio still can't read this. Use Fix it at the top." : "Output still fails to parse in @huggingface/jinja; apply the compat fix." }
@@ -330,7 +389,7 @@ export function App() {
     if (!doc) return;
     try {
       const think = presentation ? thinkingTag(presentation, valueOf) : null;
-      const p = await saveTextFile(saveFileName(shortName, changeCount, think), edited, settings.lastSaveFolder);
+      const p = await saveTextFile(saveFileName(shortName, editList.length, think), output, settings.lastSaveFolder);
       if (!p) return;
       notify(`Saved ${p}`);
       setCleanKey(editsKey(edits));
@@ -359,13 +418,15 @@ export function App() {
       notify(e instanceof Error ? e.message : String(e));
     }
   };
-  const onCopy = async (text = edited) => {
+  const onCopy = async (text = output) => {
     await copyText(text);
     notify("Copied.");
   };
   const docRepo = doc ? (doc.origin.kind === "hf" ? doc.origin.repo : doc.name) : null;
   const places: Place[] = useMemo(() => (doc ? placesFor(installed.entries, docRepo, doc.relPath) : []), [doc, docRepo, installed.entries]);
-  const hasOwnTemplateSomewhere = places.some((p) => p.overrideTemplate);
+  // Copies on different machines that LM Studio runs with different templates.
+  const placesDiffer = new Set(places.map((p) => p.overrideTemplate ?? "")).size > 1;
+  const lmDiffers = places.length > 0 && (changeCount > 0 || !lmExact || placesDiffer);
   const savedHere = doc ? settings.saved.filter((x) => x.model === doc.name) : [];
 
   // ---------------------------------------------------------------- render
@@ -373,9 +434,11 @@ export function App() {
   const originText = doc
     ? doc.origin.kind === "hf"
       ? `${mode === "easy" ? "From Hugging Face" : `${doc.origin.file}${doc.origin.templateName ? ` [${doc.origin.templateName}]` : ""}`} · version ${doc.origin.sha.slice(0, 7)}`
-      : doc.origin.kind === "local-file"
-        ? "From the model file on this computer"
-        : "Pasted"
+      : doc.origin.kind === "lmstudio"
+        ? `In LM Studio · ${[...new Set(places.map((p) => p.label))].join(" + ") || doc.origin.machine}`
+        : doc.origin.kind === "local-file"
+          ? "From the model file on this computer"
+          : "Pasted"
     : "";
 
   const currentCategory = presentation?.categories.find((c) => c.info.id === page);
@@ -444,11 +507,7 @@ export function App() {
                   <Icon name="folder" /> Open backups folder
                 </button>
               )}
-              {hasOwnTemplateSomewhere && isDesktop && (
-                <button role="menuitem" onClick={() => setApplying("restore")}>
-                  <Icon name="undo" /> Use the model's own template in LM Studio again
-                </button>
-              )}
+
             </div>
           )}
         </div>
@@ -472,14 +531,16 @@ export function App() {
           onRevealSaved={(x) => void revealFile(x.path)}
           onRemoveSaved={removeSaved}
         />
-      ) : !presentation ? (
+      ) : !presentation || !lmReady ? (
         <div className="start">
           <div className="start-inner">
             {loadError ? (
               <div className="error-banner">{loadError}</div>
             ) : (
               <>
-                <div className="busy" role="status"><span className="spinner" /> Reading the template and testing every setting…</div>
+                <div className="busy" role="status">
+                  <span className="spinner" /> {presentation ? "Reading what LM Studio uses for this model now…" : "Reading the template and testing every setting…"}
+                </div>
                 <div className="skeleton" aria-hidden="true"><div /><div /><div /><div /></div>
               </>
             )}
@@ -490,7 +551,7 @@ export function App() {
           <aside className="sidebar">
           <nav className="side-top" aria-label="Settings for this model">
             {presentation.categories.map((c) => {
-              const changed = c.items.some((i) => edits[i.key]);
+              const changed = c.items.some((i) => !sameEdit(edits[i.key], baseline[i.key]));
               return (
                 <button key={c.info.id} className="nav-item" aria-current={page === c.info.id ? "page" : undefined} onClick={() => setPage(c.info.id)}>
                   <span className="tile" data-cat={c.info.id}><Icon name={CATEGORY_ICON[c.info.id]} /></span>
@@ -526,11 +587,35 @@ export function App() {
           <main className="main">
             <div className="page">
               {page === "templates" ? (
-                <TemplatesView original={doc.template} edited={edited} changed={changeCount > 0} mode={mode} origin={originText} onCopy={(t) => void onCopy(t)} />
+                <TemplatesView original={doc.template} edited={output} changed={editList.length > 0} mode={mode} origin={originText} onCopy={(t) => void onCopy(t)} />
               ) : (
                 <div className="page-inner" key={page}>
-                  {presentation.notices.length > 0 && (
+                  {(presentation.notices.length > 0 || placesDiffer || !lmExact) && (
                     <div className="notices">
+                      {!lmExact && (
+                        <div className="notice warn">
+                          <span className="nicon"><Icon name="alert" /></span>
+                          <div className="ntext">
+                            <div className="ntitle">LM Studio's template for this model was changed outside this app</div>
+                            <div className="ndetail">
+                              Settings that could be matched by name are shown as LM Studio has them. Other changes in it can't be
+                              shown here, and applying from here replaces them.
+                            </div>
+                          </div>
+                        </div>
+                      )}
+                      {placesDiffer && (
+                        <div className="notice warn">
+                          <span className="nicon"><Icon name="server" /></span>
+                          <div className="ntext">
+                            <div className="ntitle">The copies of this model use different templates</div>
+                            <div className="ndetail">
+                              {places.map((p) => `${p.label}: ${p.overrideTemplate ? "a custom template" : "the model's own"}`).join(" · ")}. Showing{" "}
+                              {places[0].label}. Apply makes them all the same.
+                            </div>
+                          </div>
+                        </div>
+                      )}
                       {presentation.notices.map((n) => {
                         const done = n.fix ? fixApplied(n.fix.edits) : false;
                         return (
@@ -572,8 +657,17 @@ export function App() {
                             item={it}
                             mode={mode}
                             value={valueOf(it)}
-                            changed={Boolean(edits[it.key])}
+                            changed={!sameEdit(edits[it.key], baseline[it.key])}
                             onChange={(val) => setItem(it, val)}
+                            onReset={() =>
+                              setEdits((prev) => {
+                                const next = { ...prev };
+                                if (baseline[it.key]) next[it.key] = baseline[it.key];
+                                else delete next[it.key];
+                                return next;
+                              })
+                            }
+                            resetLabel={places.length ? "Back to what LM Studio has" : "Back to the model's default"}
                             ai={describer.settings[it.key]}
                             aiPending={describer.pending.has(it.key)}
                             optionDescs={describer.options}
@@ -600,21 +694,21 @@ export function App() {
               {changeCount > 0 && (
                 <>
                   <span className="changes-pill">{changeCount} change{changeCount > 1 ? "s" : ""}</span>
-                  <button className="btn subtle small" onClick={() => setEdits({})}><Icon name="undo" /> Undo all</button>
+                  <button className="btn subtle small" onClick={() => setEdits(baseline)}><Icon name="undo" /> Undo all</button>
                 </>
               )}
-              <button className="btn" onClick={() => void onCopy()} disabled={changeCount === 0}><Icon name="copy" /> Copy</button>
+              <button className="btn" onClick={() => void onCopy()} disabled={editList.length === 0 || testing}><Icon name="copy" /> Copy</button>
               {places.length > 0 && isDesktop && (
                 <button
                   className="btn"
-                  onClick={() => setApplying("apply")}
-                  disabled={changeCount === 0}
+                  onClick={() => setApplying(true)}
+                  disabled={!lmDiffers || testing}
                   title={`On ${[...new Set(places.map((p) => p.label))].join(" and ")}`}
                 >
                   <Icon name="server" /> Apply to LM Studio
                 </button>
               )}
-              <button className="btn primary" onClick={() => void onSave()} disabled={changeCount === 0}><Icon name="save" /> Save new template</button>
+              <button className="btn primary" onClick={() => void onSave()} disabled={editList.length === 0 || testing}><Icon name="save" /> Save new template</button>
             </div>
           </main>
         </div>
@@ -636,10 +730,14 @@ export function App() {
       {applying && doc && (
         <ApplyDialog
           places={places}
-          template={edited}
-          restore={applying === "restore"}
-          onWritten={(p, json, tpl) => installed.updatePlace(p.where, p.model.relPath, json, tpl)}
-          onClose={() => setApplying(null)}
+          template={editList.length ? output : null}
+          onWritten={(p, json, tpl) => {
+            installed.updatePlace(p.where, p.model.relPath, json, tpl);
+            setBaseline(edits);
+            setLmExact(true);
+            setCleanKey(editsKey(edits));
+          }}
+          onClose={() => setApplying(false)}
         />
       )}
       {confirmLeave && (

@@ -8,8 +8,12 @@ export interface RowProps {
   item: Item;
   mode: Mode;
   value: EditValue | undefined;
+  /** Differs from what LM Studio has now (or from the original, for other sources). */
   changed: boolean;
   onChange: (value: EditValue | undefined) => void;
+  /** Back to what LM Studio has now. */
+  onReset: () => void;
+  resetLabel: string;
   /** AI-written descriptions for this item, when it isn't one the app knows. */
   ai?: SettingDescription;
   aiPending: boolean;
@@ -29,7 +33,7 @@ export function voices(item: Item, ai?: SettingDescription): { easy: Voice; adva
 }
 
 export function ItemRow(p: RowProps) {
-  const { item, mode, value, changed, onChange, ai, aiPending, optionDescs, breakFixed } = p;
+  const { item, mode, value, changed, onChange, onReset, resetLabel, ai, aiPending, optionDescs, breakFixed } = p;
   const v = voices(item, ai);
   const voice = mode === "easy" ? v.easy : v.advanced;
   const set = (x: EditValue | undefined) =>
@@ -62,7 +66,14 @@ export function ItemRow(p: RowProps) {
           ) : null}
         </div>
         <div className="row-control">
-          <DefaultTag item={item} mode={mode} changed={changed} onReset={() => onChange(undefined)} />
+          {changed && (
+            <>
+              <span className="tag changed">Changed</span>
+              <button className="reset" onClick={onReset} title={resetLabel} aria-label={resetLabel}>
+                <Icon name="reset" />
+              </button>
+            </>
+          )}
           {inline && <InlineControl item={item} mode={mode} value={value} set={set} />}
         </div>
       </div>
@@ -71,6 +82,7 @@ export function ItemRow(p: RowProps) {
           <BodyControl item={item} mode={mode} value={value} set={set} optionDescs={optionDescs} />
         </div>
       )}
+      <ModelDefault item={item} mode={mode} value={value} />
       {item.breaks.length > 0 && (
         <div className={`row-note ${breakFixed ? "good" : "bad"}`}>
           <Icon name={breakFixed ? "check" : "alert"} />
@@ -85,17 +97,28 @@ export function ItemRow(p: RowProps) {
   );
 }
 
-function DefaultTag({ item, mode, changed, onReset }: { item: Item; mode: Mode; changed: boolean; onReset: () => void }) {
+/** The model's own value, for reference only: a note under the option, never something applied. */
+function ModelDefault({ item, mode, value }: { item: Item; mode: Mode; value: EditValue | undefined }) {
+  const d = item.defaultValue;
   const isText = item.control.type === "text";
-  if (!changed) return <span className="tag default">Default</span>;
+  const label = mode === "easy" ? "Model default" : "Default";
+  let shown: string;
+  if (isText) {
+    const t = d === undefined || d === null ? "" : String(d);
+    if (same(value ?? "", t)) shown = mode === "easy" ? "the text above, unchanged" : "unchanged";
+    else if (!t) shown = mode === "easy" ? "empty" : '""';
+    else shown = `“${t.length > 160 ? `${t.slice(0, 160).trimEnd()}…` : t}”`;
+  } else if (Array.isArray(d)) {
+    shown = d.length ? d.map((x) => (mode === "easy" ? prettyOption(String(x)) : String(x))).join(", ") : mode === "easy" ? "none" : "[]";
+  } else if (d === undefined) {
+    shown = mode === "easy" ? "not set" : "undefined";
+  } else {
+    shown = mode === "easy" && typeof d === "string" ? prettyOption(d) : showValue(d, mode);
+  }
   return (
-    <>
-      <span className="tag changed">Changed</span>
-      {!isText && <span className="tag">Default: {showValue(item.defaultValue, mode)}</span>}
-      <button className="reset" onClick={onReset} title="Back to default" aria-label="Back to default">
-        <Icon name="reset" />
-      </button>
-    </>
+    <div className="model-default">
+      {label}: <span className="mdv">{shown}</span>
+    </div>
   );
 }
 
@@ -115,9 +138,8 @@ function InlineControl({ item, mode, value, set }: { item: Item; mode: Mode; val
     return (
       <div className="seg" role="group" aria-label={item.easy.label}>
         {c.options.map((o) => (
-          <button key={o} aria-pressed={value === o} onClick={() => set(o)} title={o === item.defaultValue ? "Default" : undefined}>
+          <button key={o} aria-pressed={value === o} onClick={() => set(o)}>
             {mode === "easy" ? prettyOption(o) : o}
-            {o === item.defaultValue && <span className="def" aria-label="(default)" />}
           </button>
         ))}
       </div>
@@ -166,7 +188,6 @@ function BodyControl(props: { item: Item; mode: Mode; value: EditValue | undefin
                 onClick={() => set(s)}
               >
                 {mode === "easy" ? prettyOption(s) : s}
-                {s === item.defaultValue && <span className="deflabel">Default</span>}
               </span>
             ))}
           </div>
@@ -188,7 +209,7 @@ function BodyControl(props: { item: Item; mode: Mode; value: EditValue | undefin
       );
     }
     case "cards":
-      return <OptionCards groups={c.groups} mode={mode} value={value} defaultValue={item.defaultValue} descs={optionDescs} onPick={set} label={item.easy.label} />;
+      return <OptionCards groups={c.groups} mode={mode} value={value} descs={optionDescs} onPick={set} label={item.easy.label} />;
     case "checklist": {
       const cur = Array.isArray(value) ? value : [];
       return (
@@ -197,7 +218,6 @@ function BodyControl(props: { item: Item; mode: Mode; value: EditValue | undefin
             <label key={o} className="check">
               <input type="checkbox" checked={cur.includes(o)} onChange={() => set(cur.includes(o) ? cur.filter((x) => x !== o) : [...cur, o])} />
               {mode === "easy" ? prettyOption(o) : o}
-              {Array.isArray(item.defaultValue) && item.defaultValue.includes(o) && <span className="tag default">Default</span>}
             </label>
           ))}
         </div>
@@ -228,12 +248,11 @@ function OptionCards(props: {
   groups: Array<{ title: string; options: string[] }>;
   mode: Mode;
   value: EditValue | undefined;
-  defaultValue: EditValue | undefined;
   descs: Record<string, OptionDescription>;
   onPick: (v: string) => void;
   label: string;
 }) {
-  const { mode, value, defaultValue, descs, onPick, label } = props;
+  const { mode, value, descs, onPick, label } = props;
   const [q, setQ] = useState("");
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const all = useMemo(() => props.groups.flatMap((g) => g.options), [props.groups]);
@@ -291,7 +310,6 @@ function OptionCards(props: {
                   <button key={o} className="option" aria-pressed={value === o} onClick={() => onPick(o)}>
                     <span className={`oname${mode === "advanced" ? " mono" : ""}`}>{mode === "easy" ? d?.label ?? prettyOption(o) : o}</span>
                     {d?.summary && <span className="osum">{d.summary}</span>}
-                    {o === defaultValue && <span className="tag default">Default</span>}
                   </button>
                 );
               })}
