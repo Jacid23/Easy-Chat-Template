@@ -696,6 +696,30 @@ function rank(it: Item): number {
   return k === "default" ? (it.needsAi ? 1 : 0) : k === "number" ? (it.noEffect ? 3 : 0.3) : k === "literal" || k === "text" ? 0.5 : 2;
 }
 
+/**
+ * The thinking part of a saved file's name: "think_low", "think_off", "think_on", or null when the
+ * template has no thinking option. Looks at the current value (changed or not), because almost every
+ * model has this and it's what people switch between.
+ */
+export function thinkingTag(p: Presentation, valueOf: (it: Item) => EditValue | undefined): string | null {
+  const items = p.categories.flatMap((c) => c.items);
+  const toggle = items.find((it) => it.target.kind === "default" && THINKING_SWITCHES.includes(it.name) && it.control.type === "toggle");
+  const effort =
+    items.find((it) => it.category === "thinking" && it.control.type === "slider") ??
+    items.find((it) => it.target.kind === "default" && /effort|reason|think/i.test(it.name) && (it.control.type === "cards" || it.control.type === "segmented"));
+  const on = toggle ? valueOf(toggle) : undefined;
+  if (on === false) return "think_off";
+  const level = effort ? valueOf(effort) : undefined;
+  if (typeof level === "string" && isEffortWord(level)) return `think_${level.toLowerCase().replace(/[^a-z0-9-]+/g, "-")}`;
+  if (on === true) return "think_on";
+  return null;
+}
+
+/** "Muse-Glimmer-1.5-30B 3c_think_low.jinja": the model, how many changes, and the thinking setting. */
+export function saveFileName(model: string, changes: number, think: string | null): string {
+  return `${model} ${[`${changes}c`, think].filter(Boolean).join("_")}.jinja`;
+}
+
 /** The key an edit is stored under in the app: the same key as the item that owns it. */
 export function editKey(e: Edit): string {
   switch (e.kind) {

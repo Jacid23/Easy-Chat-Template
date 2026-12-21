@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { analyze, fetchTemplate, HfError, parseModelRef, present, prettyOption, repoFromLmStudioPath, searchModels, snippetFor, verdict, verifyEdits, applyEdits, type HttpGet } from "../src";
+import { analyze, saveFileName, thinkingTag, fetchTemplate, HfError, parseModelRef, present, prettyOption, repoFromLmStudioPath, searchModels, snippetFor, verdict, verifyEdits, applyEdits, type HttpGet } from "../src";
 
 const fixture = (n: string) => readFileSync(join(__dirname, "..", "fixtures", `${n}.jinja`), "utf8");
 const view = (n: string) => {
@@ -166,5 +166,27 @@ describe("Hugging Face", () => {
       ]),
     });
     expect((await searchModels("qwen3 8b", get)).map((m) => m.id)).toEqual(["Qwen/Qwen3-8B"]);
+  });
+});
+
+describe("saved file names", () => {
+  const tag = (n: string, changed: Record<string, unknown> = {}) => {
+    const { p } = view(n);
+    return thinkingTag(p, (it) => (it.name in changed ? (changed[it.name] as never) : it.defaultValue));
+  };
+
+  it("says how thinking is set, using the current value", () => {
+    expect(tag("qwen3-8b")).toBe("think_on");
+    expect(tag("qwen3-8b", { enable_thinking: false })).toBe("think_off");
+    expect(tag("gpt-oss-20b")).toBe("think_medium");
+    expect(tag("gpt-oss-20b", { reasoning_effort: "low" })).toBe("think_low");
+    expect(tag("qwen4-35b-a3b")).toBe("think_high");
+    expect(tag("davidau-inkling-heretic-50x")).toBe("think_xultra");
+    expect(tag("dolphin-mistral-24b-venice")).toBeNull();
+  });
+
+  it("puts the change count first", () => {
+    expect(saveFileName("Muse-Glimmer", 3, "think_low")).toBe("Muse-Glimmer 3c_think_low.jinja");
+    expect(saveFileName("Dolphin", 2, null)).toBe("Dolphin 2c.jinja");
   });
 });

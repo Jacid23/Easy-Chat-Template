@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
-  clearOverrideTemplate, detectFamily, editKey, fetchTemplate, HfError, makeEdit, parseModelRef, present, snippetFor, verdict, writeOverrideTemplate,
+  clearOverrideTemplate, detectFamily, editKey, saveFileName, thinkingTag, fetchTemplate, HfError, makeEdit, parseModelRef, present, snippetFor, verdict, writeOverrideTemplate,
   type Analysis, type CategoryId, type Edit, type EditValue, type Family, type FetchedTemplate, type Item, type Mode,
 } from "@ect/core";
 import { DEFAULT_AI, type AiSettings } from "./ai-clients";
@@ -247,7 +247,8 @@ export function App() {
   const shortName = (doc?.name.split("/").pop() ?? "chat_template").replace(/[^\w.() -]+/g, "_");
   const onSave = async () => {
     try {
-      const p = await saveTextFile(`${shortName} (new).jinja`, edited);
+      const think = presentation ? thinkingTag(presentation, valueOf) : null;
+      const p = await saveTextFile(saveFileName(shortName, changeCount, think), edited);
       if (p) notify(`Saved ${p}`);
     } catch (e) {
       notify(e instanceof Error ? e.message : String(e));
