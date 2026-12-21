@@ -745,3 +745,39 @@ button.brand:focus-visible { outline: 2px solid var(--accent); outline-offset: 2
 .row.changed .model-default .mdv { color: var(--accent); }
 .hf-more { display: inline-flex; align-items: center; gap: 8px; margin-top: 12px; }
 .hf-more svg { width: 15px; height: 15px; }
+
+/* ================================================================ start page: one screen, no page scroll */
+.start.home-screen { overflow: hidden; display: flex; }
+.start-inner.home { max-width: none; width: 100%; height: 100%; margin: 0; padding: 26px 34px 22px; display: flex; flex-direction: column; gap: 22px; min-height: 0; }
+.home-top { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr) auto; gap: 40px; align-items: center; }
+.home-top h1 { font-size: 50px; margin: 14px 0 0; }
+.home-top .lead { margin: 0; max-width: 540px; }
+.home-top .hero-art-wrap, .home-top .hero-art { width: 150px; height: 150px; }
+.home-grid { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(0, 1fr) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto; gap: 22px 30px; }
+.home-col.models { grid-row: 1 / span 2; }
+.home-explain { grid-column: 2 / span 2; margin: 0 !important; }
+.home-col { display: flex; flex-direction: column; min-height: 0; }
+.home-col > .section-label:first-child { margin-top: 0; }
+.home-col .section-label { margin: 16px 0 10px; }
+.home-col.models .section-label { margin-top: 20px; }
+.home-col.models .local-list { flex: 1; min-height: 120px; max-height: none; }
+.home-col.models .results { flex: none; max-height: 40%; overflow-y: auto; }
+.home-col.saved-col .saved-list { flex: 1; min-height: 0; max-height: none; }
+.saved-empty { flex: 1; border: 2px dashed #403d39; border-radius: 14px; padding: 18px; color: var(--text-3); font-size: 13.5px; line-height: 1.5; }
+.home-col.side { overflow-y: auto; padding-right: 4px; }
+.home-col.side .paste-row { margin-top: 10px; }
+.home-explain > div { padding: 16px 18px; }
+.home-explain .tile { margin-bottom: 10px; }
+.home-explain span:not(.tile):not(.num) { font-size: 12.5px; }
+
+@media (max-width: 1100px) {
+  .start.home-screen { overflow-y: auto; display: block; }
+  .start-inner.home { height: auto; }
+  .home-top { grid-template-columns: 1fr; gap: 14px; }
+  .home-top .hero-art-wrap { display: none; }
+  .home-grid { grid-template-columns: 1fr; }
+  .home-col.models .local-list { max-height: 360px; }
+  .home-col.side { overflow: visible; }
+  .home-col.models, .home-explain { grid-row: auto; grid-column: auto; }
+  .home-explain { grid-template-columns: 1fr; }
+}

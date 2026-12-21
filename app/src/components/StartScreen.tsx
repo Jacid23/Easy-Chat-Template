@@ -120,13 +120,17 @@ export function StartScreen(props: {
   );
 
   return (
-    <div className="start">
-      <div className="start-inner">
-        <div className="hero">
+    <div className="start home-screen">
+      <div className="start-inner home">
+        <div className="home-top">
           <div className="hero-text">
             <div className="eyebrow"><Icon name="sparkle" /> Chat templates, made simple</div>
             <h1>Make your model <span className="grad">behave the way you want.</span></h1>
           </div>
+          <p className="lead">
+            Pick a model. You'll get simple switches and choices for everything its chat template controls, with each one
+            explained, then a new template you can use in LM Studio or anywhere else.
+          </p>
           <div className="hero-art-wrap" aria-hidden="true">
           <svg className="hero-art" viewBox="0 0 200 200" aria-hidden="true">
             <rect x="46" y="46" width="128" height="128" rx="22" fill="#403d39" />
@@ -139,138 +143,140 @@ export function StartScreen(props: {
           </svg>
           </div>
         </div>
-        <p className="lead">
-          Pick a model. You'll get simple switches and choices for everything its chat template controls, with each one
-          explained, then a new template you can use in LM Studio or anywhere else.
-        </p>
 
-        <div className="search" role="combobox" aria-expanded={hits.length > 0} aria-haspopup="listbox">
-          <Icon name="search" />
-          <input
-            ref={input}
-            className="field"
-            placeholder={isDesktop ? "Search your models in LM Studio" : "Search for a model, or paste its Hugging Face link"}
-            value={q}
-            onChange={(e) => {
-              setQ(e.target.value);
-              if (isDesktop && !e.target.value.trim()) setHfOn(false);
-            }}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") submit();
-              else if (e.key === "ArrowDown") setActive((a) => Math.min(hits.length - 1, a + 1));
-              else if (e.key === "ArrowUp") setActive((a) => Math.max(-1, a - 1));
-            }}
-            aria-label={isDesktop ? "Search your models" : "Model name or Hugging Face link"}
-            disabled={busy !== null}
-          />
-        </div>
-        {parseModelRef(q) && !busy && (
-          <div className="results">
-            <button className="result active" onClick={submit}>
-              <Icon name="download" />
-              <span className="rid">Open {parseModelRef(q)!.repo}</span>
-              <span className="rmeta">from Hugging Face</span>
-            </button>
-          </div>
-        )}
-        {isDesktop && hfOn && hits.length > 0 && !busy && <div className="section-label"><Icon name="download" /> On Hugging Face</div>}
-        {hits.length > 0 && !busy && (
-          <div className="results" role="listbox">
-            {hits.map((h, i) => (
-              <button key={h.id} role="option" aria-selected={i === active} className={`result${i === active ? " active" : ""}`} onClick={() => onOpen(h.id)}>
-                <span className="rid">{h.id}</span>
-                <span className="rmeta">{fmt(h.downloads)} downloads</span>
+        <div className="home-grid">
+          <section className="home-col models" aria-label="Your models">
+            <div className="search" role="combobox" aria-expanded={hits.length > 0} aria-haspopup="listbox">
+              <Icon name="search" />
+              <input
+                ref={input}
+                className="field"
+                placeholder={isDesktop ? "Search your models in LM Studio" : "Search for a model, or paste its Hugging Face link"}
+                value={q}
+                onChange={(e) => {
+                  setQ(e.target.value);
+                  if (isDesktop && !e.target.value.trim()) setHfOn(false);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") submit();
+                  else if (e.key === "ArrowDown") setActive((a) => Math.min(hits.length - 1, a + 1));
+                  else if (e.key === "ArrowUp") setActive((a) => Math.max(-1, a - 1));
+                }}
+                aria-label={isDesktop ? "Search your models" : "Model name or Hugging Face link"}
+                disabled={busy !== null}
+              />
+            </div>
+            {parseModelRef(q) && !busy && (
+              <div className="results">
+                <button className="result active" onClick={submit}>
+                  <Icon name="download" />
+                  <span className="rid">Open {parseModelRef(q)!.repo}</span>
+                  <span className="rmeta">from Hugging Face</span>
+                </button>
+              </div>
+            )}
+            {isDesktop && hfOn && hits.length > 0 && !busy && <div className="section-label"><Icon name="download" /> On Hugging Face</div>}
+            {hits.length > 0 && !busy && (
+              <div className="results" role="listbox">
+                {hits.map((h, i) => (
+                  <button key={h.id} role="option" aria-selected={i === active} className={`result${i === active ? " active" : ""}`} onClick={() => onOpen(h.id)}>
+                    <span className="rid">{h.id}</span>
+                    <span className="rmeta">{fmt(h.downloads)} downloads</span>
+                  </button>
+                ))}
+              </div>
+            )}
+            {busy && (
+              <div className="busy" role="status">
+                <span className="spinner" /> {busy}
+              </div>
+            )}
+            {error && <div className="error-banner" role="alert">{error}</div>}
+            {installedSection}
+            {isDesktop && q.trim().length >= 2 && !hfOn && !parseModelRef(q) && (
+              <button className="link hf-more" onClick={() => setHfOn(true)}>
+                <Icon name="search" /> Not downloaded yet? Search Hugging Face for “{q.trim()}”
               </button>
-            ))}
-          </div>
-        )}
-        {busy && (
-          <div className="busy" role="status">
-            <span className="spinner" /> {busy}
-          </div>
-        )}
-        {error && <div className="error-banner" role="alert">{error}</div>}
+            )}
+          </section>
 
-        {installedSection}
-        {isDesktop && q.trim().length >= 2 && !hfOn && !parseModelRef(q) && (
-          <button className="link hf-more" onClick={() => setHfOn(true)}>
-            <Icon name="search" /> Not downloaded yet? Search Hugging Face for “{q.trim()}”
-          </button>
-        )}
-
-        {props.saved.length > 0 && (
-          <>
+          <section className="home-col saved-col" aria-label="Your saved templates">
             <div className="section-label"><Icon name="file" /> Your saved templates</div>
-            <SavedList
-              saved={props.saved}
-              missing={props.missing}
-              showModel
-              onOpen={props.onOpenSaved}
-              onReveal={isDesktop ? props.onRevealSaved : undefined}
-              onRemove={props.onRemoveSaved}
-            />
-          </>
-        )}
+            {props.saved.length > 0 ? (
+              <SavedList
+                saved={props.saved}
+                missing={props.missing}
+                showModel
+                onOpen={props.onOpenSaved}
+                onReveal={isDesktop ? props.onRevealSaved : undefined}
+                onRemove={props.onRemoveSaved}
+              />
+            ) : (
+              <div className="saved-empty">Templates you save show up here. Click one to reopen it with all its changes.</div>
+            )}
+          </section>
 
-        {recent.length > 0 && (
-          <>
-            <div className="section-label">Recent</div>
+          <section className="home-col side" aria-label="More">
+            {recent.length > 0 && (
+              <>
+                <div className="section-label">Recent</div>
+                <div className="chips">
+                  {recent.map((r) => (
+                    <button key={r} className="chip" onClick={() => onOpen(r)} title={r} disabled={busy !== null}>{recentLabel(r)}</button>
+                  ))}
+                </div>
+              </>
+            )}
+
+            <div className="section-label">{isDesktop ? "Popular on Hugging Face" : "Popular to try"}</div>
             <div className="chips">
-              {recent.map((r) => (
-                <button key={r} className="chip" onClick={() => onOpen(r)} title={r} disabled={busy !== null}>{recentLabel(r)}</button>
+              {POPULAR.map((p) => (
+                <button key={p.id} className="chip" onClick={() => onOpen(p.id)} title={p.id} disabled={busy !== null}>{p.label}</button>
               ))}
             </div>
-          </>
-        )}
-
-        <div className="section-label">{isDesktop ? "Not downloaded yet? Popular on Hugging Face" : "Popular to try"}</div>
-        <div className="chips">
-          {POPULAR.map((p) => (
-            <button key={p.id} className="chip" onClick={() => onOpen(p.id)} title={p.id} disabled={busy !== null}>{p.label}</button>
-          ))}
-        </div>
-
-        <div className="explain">
-          <div>
-            <span className="tile big" data-cat="instructions"><Icon name="download" /></span>
-            <span className="num">01</span>
-            <b>Always the original</b>
-            <span>The template comes straight from the model's page on Hugging Face, pinned to the exact version.</span>
-          </div>
-          <div>
-            <span className="tile big" data-cat="modes"><Icon name="info" /></span>
-            <span className="num">02</span>
-            <b>Explained in plain words</b>
-            <span>Every setting says what it does and how changing it should change the model. Switch to Advanced for the real names.</span>
-          </div>
-          <div>
-            <span className="tile big" data-cat="images"><Icon name="check" /></span>
-            <span className="num">03</span>
-            <b>Tested before you use it</b>
-            <span>Every change is checked automatically. A backup of the original is kept{isDesktop ? " in the app's data folder" : ""}.</span>
-          </div>
-        </div>
-
-        <div style={{ marginTop: 28 }}>
-          {!pasting ? (
-            <button className="link" onClick={() => setPasting(true)}>Model not on Hugging Face? Paste its template instead</button>
-          ) : (
-            <div>
-              <textarea
-                className="field"
-                style={{ fontFamily: "var(--mono)", fontSize: 12.5 }}
-                placeholder="Paste the chat template (or a tokenizer_config.json)"
-                value={pasted}
-                onChange={(e) => setPasted(e.target.value)}
-                aria-label="Chat template text"
-                spellCheck={false}
-              />
-              <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
-                <button className="btn primary" disabled={!pasted.trim()} onClick={() => onPaste(pasted)}>Use this template</button>
-                <button className="btn subtle" onClick={() => setPasting(false)}>Cancel</button>
-              </div>
+            <div className="paste-row">
+              {!pasting ? (
+                <button className="link" onClick={() => setPasting(true)}>Model not on Hugging Face? Paste its template instead</button>
+              ) : (
+                <div>
+                  <textarea
+                    className="field"
+                    style={{ fontFamily: "var(--mono)", fontSize: 12.5 }}
+                    placeholder="Paste the chat template (or a tokenizer_config.json)"
+                    value={pasted}
+                    onChange={(e) => setPasted(e.target.value)}
+                    aria-label="Chat template text"
+                    spellCheck={false}
+                  />
+                  <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
+                    <button className="btn primary" disabled={!pasted.trim()} onClick={() => onPaste(pasted)}>Use this template</button>
+                    <button className="btn subtle" onClick={() => setPasting(false)}>Cancel</button>
+                  </div>
+                </div>
+              )}
             </div>
-          )}
+
+          </section>
+          <div className="explain home-explain">
+            <div>
+              <span className="tile big" data-cat="instructions"><Icon name="server" /></span>
+              <span className="num">01</span>
+              <b>Your models, as they are</b>
+              <span>Starts from what LM Studio uses for each model now, on this computer and every machine you link.</span>
+            </div>
+            <div>
+              <span className="tile big" data-cat="modes"><Icon name="info" /></span>
+              <span className="num">02</span>
+              <b>Explained in plain words</b>
+              <span>Every setting says what it does and how changing it should change the model. Switch to Advanced for the real names.</span>
+            </div>
+            <div>
+              <span className="tile big" data-cat="images"><Icon name="check" /></span>
+              <span className="num">03</span>
+              <b>Tested before you use it</b>
+              <span>Every change is checked automatically, and what it replaces is backed up first.</span>
+            </div>
+          </div>
         </div>
       </div>
     </div>
