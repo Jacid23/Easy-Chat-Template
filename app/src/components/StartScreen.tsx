@@ -145,6 +145,48 @@ export function StartScreen(props: {
         </div>
 
         <div className="home-grid">
+          <section className="home-col side" aria-label="More">
+            {recent.length > 0 && (
+              <>
+                <div className="section-label">Recent</div>
+                <div className="chips">
+                  {recent.map((r) => (
+                    <button key={r} className="chip" onClick={() => onOpen(r)} title={r} disabled={busy !== null}>{recentLabel(r)}</button>
+                  ))}
+                </div>
+              </>
+            )}
+
+            <div className="section-label">{isDesktop ? "Popular on Hugging Face" : "Popular to try"}</div>
+            <div className="chips">
+              {POPULAR.map((p) => (
+                <button key={p.id} className="chip" onClick={() => onOpen(p.id)} title={p.id} disabled={busy !== null}>{p.label}</button>
+              ))}
+            </div>
+            <div className="paste-row">
+              {!pasting ? (
+                <button className="link" onClick={() => setPasting(true)}>Model not on Hugging Face? Paste its template instead</button>
+              ) : (
+                <div>
+                  <textarea
+                    className="field"
+                    style={{ fontFamily: "var(--mono)", fontSize: 12.5 }}
+                    placeholder="Paste the chat template (or a tokenizer_config.json)"
+                    value={pasted}
+                    onChange={(e) => setPasted(e.target.value)}
+                    aria-label="Chat template text"
+                    spellCheck={false}
+                  />
+                  <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
+                    <button className="btn primary" disabled={!pasted.trim()} onClick={() => onPaste(pasted)}>Use this template</button>
+                    <button className="btn subtle" onClick={() => setPasting(false)}>Cancel</button>
+                  </div>
+                </div>
+              )}
+            </div>
+
+          </section>
+
           <section className="home-col models" aria-label="Your models">
             <div className="search" role="combobox" aria-expanded={hits.length > 0} aria-haspopup="listbox">
               <Icon name="search" />
@@ -214,48 +256,6 @@ export function StartScreen(props: {
             ) : (
               <div className="saved-empty">Templates you save show up here. Click one to reopen it with all its changes.</div>
             )}
-          </section>
-
-          <section className="home-col side" aria-label="More">
-            {recent.length > 0 && (
-              <>
-                <div className="section-label">Recent</div>
-                <div className="chips">
-                  {recent.map((r) => (
-                    <button key={r} className="chip" onClick={() => onOpen(r)} title={r} disabled={busy !== null}>{recentLabel(r)}</button>
-                  ))}
-                </div>
-              </>
-            )}
-
-            <div className="section-label">{isDesktop ? "Popular on Hugging Face" : "Popular to try"}</div>
-            <div className="chips">
-              {POPULAR.map((p) => (
-                <button key={p.id} className="chip" onClick={() => onOpen(p.id)} title={p.id} disabled={busy !== null}>{p.label}</button>
-              ))}
-            </div>
-            <div className="paste-row">
-              {!pasting ? (
-                <button className="link" onClick={() => setPasting(true)}>Model not on Hugging Face? Paste its template instead</button>
-              ) : (
-                <div>
-                  <textarea
-                    className="field"
-                    style={{ fontFamily: "var(--mono)", fontSize: 12.5 }}
-                    placeholder="Paste the chat template (or a tokenizer_config.json)"
-                    value={pasted}
-                    onChange={(e) => setPasted(e.target.value)}
-                    aria-label="Chat template text"
-                    spellCheck={false}
-                  />
-                  <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
-                    <button className="btn primary" disabled={!pasted.trim()} onClick={() => onPaste(pasted)}>Use this template</button>
-                    <button className="btn subtle" onClick={() => setPasting(false)}>Cancel</button>
-                  </div>
-                </div>
-              )}
-            </div>
-
           </section>
           <div className="explain home-explain">
             <div>
