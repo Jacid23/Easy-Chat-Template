@@ -77,10 +77,7 @@ export function StartScreen(props: {
   };
   const recentLabel = (r: string) => (r.split("/").length > 2 ? r.split("/")[1] : r);
 
-  const installedSection = isDesktop && (
-    <>
-      <div className="section-label">
-        <Icon name="server" /> In LM Studio
+  const machineChips = isDesktop && (
         <span className="machines">
           {machines.map((m) => (
             <span key={m.where} className={`machine ${m.status}`} title={m.error ?? (m.status === "ok" ? `${m.count} models` : "Reading…")}>
@@ -91,7 +88,10 @@ export function StartScreen(props: {
           <button className="btn subtle small" onClick={props.onRefreshInstalled} title="Read the model lists again"><Icon name="reset" /></button>
           <button className="btn subtle small" onClick={props.onLinkMachines}><Icon name="link" /> Link machines</button>
         </span>
-      </div>
+  );
+
+  const installedSection = isDesktop && (
+    <>
       {machines.filter((m) => m.status === "error").map((m) => (
         <div key={m.where} className="hint">{m.label}: {m.error}</div>
       ))}
@@ -123,14 +123,6 @@ export function StartScreen(props: {
     <div className="start home-screen">
       <div className="start-inner home">
         <div className="home-top">
-          <div className="hero-text">
-            <div className="eyebrow"><Icon name="sparkle" /> Chat templates, made simple</div>
-            <h1>Make your model <span className="grad">behave the way you want.</span></h1>
-          </div>
-          <p className="lead">
-            Pick a model. You'll get simple switches and choices for everything its chat template controls, with each one
-            explained, then a new template you can use in LM Studio or anywhere else.
-          </p>
           <div className="hero-art-wrap" aria-hidden="true">
           <svg className="hero-art" viewBox="0 0 200 200" aria-hidden="true">
             <rect x="46" y="46" width="128" height="128" rx="22" fill="#403d39" />
@@ -142,19 +134,28 @@ export function StartScreen(props: {
             <circle cx="20" cy="178" r="6" fill="#ccc5b9" />
           </svg>
           </div>
+          <div className="hero-text">
+            <div className="eyebrow"><Icon name="sparkle" /> Chat templates, made simple</div>
+            <h1>Make your model <span className="grad">behave the way you want.</span></h1>
+            <p className="lead">
+              Pick a model. You'll get simple switches and choices for everything its chat template controls, with each one
+              explained, then a new template you can use in LM Studio or anywhere else.
+            </p>
+          </div>
         </div>
 
         <div className="home-grid">
-          <section className="home-col side" aria-label="More">
-            {recent.length > 0 && (
-              <>
-                <div className="section-label">Recent</div>
-                <div className="chips">
-                  {recent.map((r) => (
-                    <button key={r} className="chip" onClick={() => onOpen(r)} title={r} disabled={busy !== null}>{recentLabel(r)}</button>
-                  ))}
-                </div>
-              </>
+          <section className="home-col side" aria-label="Recent and popular">
+            <div className="col-head"><span className="section-label"><Icon name="reset" /> Recent</span></div>
+            <div className="home-panel padded">
+            {recent.length > 0 ? (
+              <div className="chips">
+                {recent.map((r) => (
+                  <button key={r} className="chip" onClick={() => onOpen(r)} title={r} disabled={busy !== null}>{recentLabel(r)}</button>
+                ))}
+              </div>
+            ) : (
+              <div className="hint">Models you open show up here.</div>
             )}
 
             <div className="section-label">{isDesktop ? "Popular on Hugging Face" : "Popular to try"}</div>
@@ -184,10 +185,15 @@ export function StartScreen(props: {
                 </div>
               )}
             </div>
-
+            </div>
           </section>
 
           <section className="home-col models" aria-label="Your models">
+            <div className="col-head">
+              <span className="section-label"><Icon name={isDesktop ? "server" : "search"} /> {isDesktop ? "In LM Studio" : "Find a model"}</span>
+              {machineChips}
+            </div>
+            <div className="home-panel">
             <div className="search" role="combobox" aria-expanded={hits.length > 0} aria-haspopup="listbox">
               <Icon name="search" />
               <input
@@ -240,10 +246,12 @@ export function StartScreen(props: {
                 <Icon name="search" /> Not downloaded yet? Search Hugging Face for “{q.trim()}”
               </button>
             )}
+            </div>
           </section>
 
           <section className="home-col saved-col" aria-label="Your saved templates">
-            <div className="section-label"><Icon name="file" /> Your saved templates</div>
+            <div className="col-head"><span className="section-label"><Icon name="file" /> Your saved templates</span></div>
+            <div className="home-panel">
             {props.saved.length > 0 ? (
               <SavedList
                 saved={props.saved}
@@ -254,8 +262,9 @@ export function StartScreen(props: {
                 onRemove={props.onRemoveSaved}
               />
             ) : (
-              <div className="saved-empty">Templates you save show up here. Click one to reopen it with all its changes.</div>
+              <div className="hint saved-empty">Templates you save show up here. Click one to reopen it with all its changes.</div>
             )}
+            </div>
           </section>
           <div className="explain home-explain">
             <div>
