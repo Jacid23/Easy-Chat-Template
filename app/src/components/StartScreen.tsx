@@ -123,24 +123,26 @@ export function StartScreen(props: {
     <div className="start home-screen">
       <div className="start-inner home">
         <div className="home-top">
-          <div className="hero-art-wrap" aria-hidden="true">
-          <svg className="hero-art" viewBox="0 0 200 200" aria-hidden="true">
-            <rect x="46" y="46" width="128" height="128" rx="22" fill="#403d39" />
-            <rect x="26" y="26" width="128" height="128" rx="22" fill="#eb5e28" />
-            <path d="M54 70h56M54 92h40M54 114h50" stroke="#fffcf2" strokeWidth="11" strokeLinecap="round" />
-            <circle cx="150" cy="148" r="30" fill="#252422" stroke="#fffcf2" strokeWidth="8" />
-            <path d="M137 148l9 9 17-17" stroke="#fffcf2" strokeWidth="8" fill="none" strokeLinecap="round" strokeLinejoin="round" />
-            <circle cx="178" cy="40" r="9" fill="#ccc5b9" />
-            <circle cx="20" cy="178" r="6" fill="#ccc5b9" />
-          </svg>
-          </div>
           <div className="hero-text">
-            <div className="eyebrow"><Icon name="sparkle" /> Chat templates, made simple</div>
             <h1>Make your model <span className="grad">behave the way you want.</span></h1>
             <p className="lead">
               Pick a model. You'll get simple switches and choices for everything its chat template controls, with each one
               explained, then a new template you can use in LM Studio or anywhere else.
             </p>
+          </div>
+          <div className="hero-side">
+            <div className="hero-art-wrap" aria-hidden="true">
+            <svg className="hero-art" viewBox="0 0 200 200" aria-hidden="true">
+              <rect x="46" y="46" width="128" height="128" rx="22" fill="#403d39" />
+              <rect x="26" y="26" width="128" height="128" rx="22" fill="#eb5e28" />
+              <path d="M54 70h56M54 92h40M54 114h50" stroke="#fffcf2" strokeWidth="11" strokeLinecap="round" />
+              <circle cx="150" cy="148" r="30" fill="#252422" stroke="#fffcf2" strokeWidth="8" />
+              <path d="M137 148l9 9 17-17" stroke="#fffcf2" strokeWidth="8" fill="none" strokeLinecap="round" strokeLinejoin="round" />
+              <circle cx="178" cy="40" r="9" fill="#ccc5b9" />
+              <circle cx="20" cy="178" r="6" fill="#ccc5b9" />
+            </svg>
+            </div>
+            <div className="eyebrow"><Icon name="sparkle" /> Chat templates, made simple</div>
           </div>
         </div>
 

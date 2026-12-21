@@ -3,6 +3,9 @@
 
 const TILT = ".option, .chip, .explain > div, .row, .hero-art-wrap, .result, .nav-item";
 const MAGNET = ".btn.primary, .mode-switch";
+// Big start-page panels hold tilting rows and chips, so they follow the cursor on their own, more gently.
+const PANEL = ".home-panel";
+const PANEL_TILT = 1.2;
 
 // How far each kind of element turns (degrees) at the edge.
 function strength(el: Element): number {
@@ -16,6 +19,7 @@ export function installHoverMotion(): void {
   if (typeof window === "undefined" || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
   let tilted: HTMLElement | null = null;
   let magnet: HTMLElement | null = null;
+  let panel: HTMLElement | null = null;
 
   const reset = (el: HTMLElement | null) => {
     if (!el) return;
@@ -50,6 +54,21 @@ export function installHoverMotion(): void {
         t.style.setProperty("--sy", `${((py + 0.5) * 100).toFixed(1)}%`);
       }
 
+      const pn = (target?.closest(PANEL) as HTMLElement | null) ?? null;
+      if (pn !== panel) {
+        reset(panel);
+        panel = pn;
+      }
+      if (pn) {
+        const r = pn.getBoundingClientRect();
+        const px = (e.clientX - r.left) / r.width - 0.5;
+        const py = (e.clientY - r.top) / r.height - 0.5;
+        pn.style.setProperty("--rx", `${(-py * PANEL_TILT).toFixed(2)}deg`);
+        pn.style.setProperty("--ry", `${(px * PANEL_TILT).toFixed(2)}deg`);
+        pn.style.setProperty("--sx", `${e.clientX - r.left}px`);
+        pn.style.setProperty("--sy", `${e.clientY - r.top}px`);
+      }
+
       const m = (target?.closest(MAGNET) as HTMLElement | null) ?? null;
       if (m !== magnet) {
         reset(magnet);
@@ -69,6 +88,7 @@ export function installHoverMotion(): void {
   document.addEventListener("pointerleave", () => {
     reset(tilted);
     reset(magnet);
-    tilted = magnet = null;
+    reset(panel);
+    tilted = magnet = panel = null;
   });
 }
