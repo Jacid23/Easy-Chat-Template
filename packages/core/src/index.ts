@@ -1,4 +1,5 @@
 export * from "./engine";
+export * from "./compat";
 export * from "./family";
 export * from "./scenarios";
 export * from "./scan";

@@ -88,6 +88,24 @@ export interface Usage {
   removed?: string;
 }
 
+/** A top-level `{% set name = {'key': 1, ...} %}` table of numbers, e.g. a strength per effort level. */
+export interface NumberTable {
+  name: string;
+  entries: Array<{ key: string; value: number; start: number; end: number }>;
+}
+
+/** A sentence written into the template that the model reads, e.g. "You are …". */
+export interface BuiltInText {
+  start: number;
+  end: number;
+  value: string;
+  /** Plain template text (outside tags) rather than a quoted string inside a tag. */
+  raw: boolean;
+  where: UsagePlace;
+  /** Sample chats it appeared in (scenario ids). */
+  scenarios: string[];
+}
+
 export interface Analysis {
   source: string;
   parseError: string | null;
@@ -98,7 +116,9 @@ export interface Analysis {
   /** Text the template adds when the conversation has no system prompt, in source order. */
   systemPrompt: SystemPromptPart[];
   problems: Problem[];
-  /** What each setting or constant actually does, keyed like presentation items: `constant:x`, `default:x`. */
+  tables: NumberTable[];
+  builtInText: BuiltInText[];
+  /** What each setting or constant actually does, keyed like presentation items: `constant:x`, `default:x`, `number:<offset>`. */
   usage: Record<string, Usage>;
   stats: { chars: number; lines: number; macros: number };
 }
@@ -180,8 +200,11 @@ function guessLabel(name: string): string {
 }
 
 /** Option lists that a string setting actually responds to. */
-function discoverOptions(c: Compiled, family: Family, name: string, scan: ScanResult): string[] {
+function discoverOptions(c: Compiled, family: Family, name: string, scan: ScanResult, printed: boolean): string[] {
   const direct = [...(scan.comparedValues.get(name) ?? [])];
+  // A value the template prints as-is (a date, a name) changes the output whatever it is, so other
+  // lists in the template would wrongly look like its choices. Only its own comparisons count.
+  if (printed) return direct;
   const candidates: string[][] = [];
   if (direct.length >= 2) candidates.push(direct);
   const seen = new Set<string>();
@@ -223,17 +246,23 @@ function inferSetting(c: Compiled, family: Family, name: string, scan: ScanResul
   };
 
   const isList = scan.listUse.has(name) && !scan.comparedValues.has(name);
+  const mark = "\u27e6ectV\u27e7";
+  // Only a successful render counts: an error message that quotes the value isn't the model reading it.
+  const printed = !isList && SCENARIOS.slice(0, 2).some((sc) => {
+    const r = renderScenario(c, sc, { [name]: mark }, family);
+    return r.ok && r.text.includes(mark);
+  });
   const listValues = isList ? [...scan.listUse.get(name)!] : [];
   let options = isList
     ? (listValues.length ? listValues : known?.options ?? [])
-    : scan.booleanUse.has(name) && !scan.comparedValues.has(name) ? [] : discoverOptions(c, family, name, scan);
+    : scan.booleanUse.has(name) && !scan.comparedValues.has(name) ? [] : discoverOptions(c, family, name, scan, printed);
   if (!isList && options.length < 2 && known?.options && !scan.booleanUse.has(name)) options = known.options;
 
   let kind: SettingKind;
   if (isList) kind = "list";
   else if (options.length >= 2) kind = "select";
   else if (typeof written === "number" || (scan.numberUse.has(name) && typeof written !== "string" && typeof written !== "boolean")) kind = "number";
-  else if (typeof written === "string") kind = "text";
+  else if (typeof written === "string" || printed) kind = "text";
   else kind = "boolean";
 
   let defaultValue: SettingValue | string[] | undefined = written;
@@ -378,6 +407,126 @@ function probeConstants(source: string, family: Family, constants: ConstantContr
   return out;
 }
 
+// ------------------------------------------------------------------ tables and built-in text
+
+const NUM = String.raw`-?\d+(?:\.\d+)?`;
+
+function findNumberTables(source: string): NumberTable[] {
+  const out: NumberTable[] = [];
+  const re = /\{%-?\s*set\s+([A-Za-z_]\w*)\s*=\s*\{([^{}%]*)\}\s*-?%\}/g;
+  for (const m of source.matchAll(re)) {
+    const name = m[1];
+    if (isReassigned(source, name)) continue;
+    const body = m[2];
+    const bodyStart = m.index! + m[0].indexOf("{", m[0].indexOf("=")) + 1;
+    const entries: NumberTable["entries"] = [];
+    const entryRe = new RegExp(String.raw`(['"])((?:(?!\1)[^\\]|\\.)*)\1\s*:\s*(${NUM})`, "g");
+    for (const e of body.matchAll(entryRe)) {
+      const numStart = bodyStart + e.index! + e[0].lastIndexOf(e[3]);
+      entries.push({ key: e[2], value: Number(e[3]), start: numStart, end: numStart + e[3].length });
+    }
+    const pairs = body.split(",").filter((x) => x.trim()).length;
+    if (entries.length >= 2 && entries.length === pairs) out.push({ name, entries });
+  }
+  return out;
+}
+
+/** Give every table entry a marker number and see where it lands, and under which settings. */
+function probeTables(source: string, family: Family, tables: NumberTable[], settings: Setting[]): Record<string, Usage> {
+  const entries = tables.flatMap((t) => t.entries);
+  if (!entries.length) return {};
+  const marks = entries.map((e, i) => ({ e, m: String(913370 + i) }));
+  const c = compile(applyEdits(source, marks.map(({ e, m }) => ({ kind: "number" as const, start: e.start, end: e.end, value: Number(m) }))).source);
+  if (!c.template) return {};
+  const conds = conditions(settings);
+  const seen = marks.map(() => new Set<number>());
+  const found: Array<{ where: UsagePlace; before: string } | null> = marks.map(() => null);
+  conds.forEach((cond, ci) => {
+    const sc = SCENARIOS[0];
+    const r = renderScenario(c, sc, cond.ctx, family);
+    if (!r.ok) return;
+    marks.forEach(({ m }, i) => {
+      const at = r.text.search(new RegExp(String.raw`(?<!\d)${m}(?!\d)`));
+      if (at < 0) return;
+      seen[i].add(ci);
+      if (!found[i]) {
+        // The label right before the number: text after the last line break, tag or sentence end.
+        const line = r.text.slice(Math.max(0, at - 60), at).split(/[\n>]|[.!?;](?=\s|[A-Z]|$)/).pop() ?? "";
+        found[i] = { where: placeAt(r.text, at, sc), before: line };
+      }
+    });
+  });
+  const out: Record<string, Usage> = {};
+  marks.forEach(({ e }, i) => {
+    const f = found[i];
+    out[`number:${e.start}`] = f
+      ? { where: f.where, when: whenFrom(settings, seen[i], conds), added: f.before.trim() || undefined }
+      : { where: "unused", when: [] };
+  });
+  return out;
+}
+
+/** Plain-language sentences in the template that the model reads (not settings, not code). */
+function findBuiltInText(source: string, family: Family, systemPrompt: SystemPromptPart[]): BuiltInText[] {
+  const shown = new Set(systemPrompt.map((p) => p.start));
+  const constantValues = new Set<number>();
+  for (const m of source.matchAll(/\{%-?\s*set\s+[A-Za-z_][\w.]*\s*=\s*(['"])/g)) constantValues.add(m.index! + m[0].length - 1);
+  const natural = (v: string) =>
+    v.trim().length >= 16 && !/<\||\|>|^</.test(v.trim()) && /[A-Za-z]{2,}[\s,'-]+[A-Za-z]{2,}[\s,'-]+[A-Za-z]{2,}[\s,'-]+[A-Za-z]{2,}/.test(v);
+  const literals = findStringLiterals(source)
+    .filter((l) => !shown.has(l.start) && !constantValues.has(l.start) && natural(l.value))
+    .map((l) => ({ start: l.start, end: l.end, value: l.value, raw: false }));
+  const raws = findRawText(source).filter((t) => natural(t.value)).map((t) => ({ ...t, raw: true }));
+  const candidates = [...literals, ...raws].slice(0, 400);
+  if (!candidates.length) return [];
+  const marks = candidates.map((l, i) => ({ l, m: `\u27e6ectB${i}\u27e7` }));
+  const c = compile(applyEdits(source, marks.map(({ l, m }) => ({ kind: l.raw ? ("text" as const) : ("literal" as const), start: l.start, end: l.end, value: m }))).source);
+  if (!c.template) return [];
+  const hits = marks.map(() => ({ where: null as UsagePlace | null, scenarios: [] as string[] }));
+  for (const sc of SCENARIOS) {
+    const r = renderScenario(c, sc, {}, family);
+    if (!r.ok) continue;
+    marks.forEach(({ m }, i) => {
+      const at = r.text.indexOf(m);
+      if (at < 0) return;
+      hits[i].scenarios.push(sc.id);
+      if (!hits[i].where) hits[i].where = placeAt(r.text, at, sc);
+    });
+  }
+  return marks
+    .map(({ l }, i) => ({ start: l.start, end: l.end, value: l.value, raw: l.raw, where: hits[i].where ?? "unused", scenarios: hits[i].scenarios }))
+    .filter((t) => t.scenarios.length > 0);
+}
+
+/** Plain text between tags, trimmed (the surrounding whitespace stays where it is). */
+function findRawText(source: string): Array<{ start: number; end: number; value: string }> {
+  const out: Array<{ start: number; end: number; value: string }> = [];
+  const tagRe = /\{\{[\s\S]*?\}\}|\{%[\s\S]*?%\}|\{#[\s\S]*?#\}/g;
+  let last = 0;
+  // One piece per line, split around special tokens like <|start|>, <think> or [INST].
+  const take = (from: number, to: number) => {
+    const text = source.slice(from, to);
+    const piece = /[^\n]+/g;
+    for (const line of text.matchAll(piece)) {
+      const parts = line[0].split(/(<\|[^|>\n]*\|>|<\/?[A-Za-z_][\w-]*>|\[\/?[A-Z_]+\])/);
+      let at = from + line.index!;
+      for (const part of parts) {
+        const lead = part.length - part.trimStart().length;
+        const value = part.trim();
+        if (value && !/^(<\|[^|>]*\|>|<\/?[A-Za-z_][\w-]*>|\[\/?[A-Z_]+\])$/.test(value)) out.push({ start: at + lead, end: at + lead + value.length, value });
+        at += part.length;
+      }
+    }
+  };
+  for (const m of source.matchAll(tagRe)) {
+    if (m.index! > last) take(last, m.index!);
+    last = m.index! + m[0].length;
+  }
+  if (last < source.length) take(last, source.length);
+  // Text inside {% raw %} or {% generation %}-style blocks is still template output; nothing else to skip.
+  return out;
+}
+
 /** The template searches text for this value (split, startswith, `x in y`…) rather than printing it. */
 function isPattern(source: string, name: string): boolean {
   const n = escRe(name);
@@ -464,6 +613,8 @@ export function analyze(source: string, opts: { family?: Family } = {}): Analysi
     constants: [],
     systemPrompt: [],
     problems: [],
+    tables: [],
+    builtInText: [],
     usage: {},
     stats: { chars: source.length, lines: source.split("\n").length, macros: 0 },
   };
@@ -472,7 +623,7 @@ export function analyze(source: string, opts: { family?: Family } = {}): Analysi
       id: "parse",
       severity: "error",
       title: "This template can't be read",
-      detail: `The Jinja code has a syntax error, so no app can use it as is: ${c.parseError}`,
+      detail: `@huggingface/jinja (the reader LM Studio uses) can't parse it: ${c.parseError}`,
     });
     return base;
   }
@@ -485,7 +636,9 @@ export function analyze(source: string, opts: { family?: Family } = {}): Analysi
   );
   base.settings = [...names]
     .map((n) => inferSetting(c, family, n, scan, source))
-    .filter((s) => s.hasEffect || s.known || s.breaks.length > 0)
+    // Also keep choice settings with a written default even when the sample chats don't show their
+    // effect (e.g. options that only matter with tools): they are real options the template offers.
+    .filter((s) => s.hasEffect || s.known || s.breaks.length > 0 || (s.kind === "select" && s.writtenDefault !== undefined))
     .sort((a, b) => Number(b.known) - Number(a.known) || a.name.localeCompare(b.name));
 
   // Constants: top-level `set` literals that the rest of the template uses.
@@ -508,12 +661,25 @@ export function analyze(source: string, opts: { family?: Family } = {}): Analysi
     });
 
   base.systemPrompt = findSystemPromptDefault(c, family, source);
+  base.tables = findNumberTables(source);
   base.usage = {
     ...probeConstants(source, family, base.constants, base.settings),
     ...probeSettings(c, family, base.settings),
+    ...probeTables(source, family, base.tables, base.settings),
   };
+  base.builtInText = findBuiltInText(source, family, base.systemPrompt);
 
   // Problems -------------------------------------------------------------
+  if (c.compat) {
+    const what = c.compat.applied.map((x) => `${x.rule.advanced} (${x.count}×)`).join("; ");
+    base.problems.push({
+      id: "compat",
+      severity: "error",
+      title: "LM Studio can't read this template",
+      detail: `As published it fails to parse in @huggingface/jinja (used by LM Studio): ${c.compat.rawError} Rewriting ${what} makes it parse with identical behavior.`,
+      fix: { label: "Swap the unsupported syntax for its exact equivalent", edits: [{ kind: "compat" }] },
+    });
+  }
   for (const s of SCENARIOS) {
     const r = renderScenario(c, s, {}, family);
     if (!r.ok) {
@@ -572,7 +738,7 @@ export function analyze(source: string, opts: { family?: Family } = {}): Analysi
     });
   }
 
-  if (base.settings.length === 0 && base.systemPrompt.length === 0) {
+  if (base.settings.length === 0 && base.systemPrompt.length === 0 && base.constants.length === 0 && base.tables.length === 0 && base.builtInText.length === 0) {
     base.problems.push({
       id: "nothing",
       severity: "info",

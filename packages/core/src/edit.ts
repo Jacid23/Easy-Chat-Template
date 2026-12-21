@@ -3,6 +3,8 @@
  * template byte-for-byte. Every edit is checked afterwards by rendering (see verify.ts).
  */
 
+import { compatRewrite } from "./compat";
+
 export type SettingValue = boolean | number | string | null;
 /** Values an edit can write: a plain value or a list of strings (e.g. built-in tools). */
 export type EditValue = SettingValue | string[];
@@ -13,11 +15,17 @@ export type Edit =
   /** Change a top-level `{% set name = literal %}` constant. */
   | { kind: "constant"; name: string; value: string | number }
   /** Replace one string literal (located by its offsets in the original source). */
-  | { kind: "literal"; start: number; end: number; value: string };
+  | { kind: "literal"; start: number; end: number; value: string }
+  /** Replace a piece of plain template text (outside tags), located by its offsets in the original source. */
+  | { kind: "text"; start: number; end: number; value: string }
+  /** Replace one number literal (located by its offsets in the original source), e.g. a value in a table. */
+  | { kind: "number"; start: number; end: number; value: number }
+  /** Swap syntax LM Studio can't read for exact equivalents (see compat.ts). Applied last. */
+  | { kind: "compat" };
 
 export interface AppliedEdit {
   edit: Edit;
-  method: "replaced-default" | "replaced-default-filter" | "added-default" | "replaced-constant" | "replaced-literal" | "not-found";
+  method: "replaced-default" | "replaced-default-filter" | "added-default" | "replaced-constant" | "replaced-literal" | "replaced-number" | "replaced-text" | "compat" | "not-found";
 }
 
 export interface StringLiteralSpan {
@@ -159,9 +167,27 @@ export function applyEdits(source: string, edits: Edit[]): { source: string; app
   const applied: AppliedEdit[] = [];
   let out = source;
 
-  const literalEdits = edits.filter((e): e is Extract<Edit, { kind: "literal" }> => e.kind === "literal").sort((a, b) => b.start - a.start);
-  for (const e of literalEdits) {
+  const spanEdits = edits
+    .filter((e): e is Extract<Edit, { kind: "literal" | "number" | "text" }> => e.kind === "literal" || e.kind === "number" || e.kind === "text")
+    .sort((a, b) => b.start - a.start);
+  for (const e of spanEdits) {
     const raw = out.slice(e.start, e.end);
+    if (e.kind === "text") {
+      // Plain text: written as is, except that anything that would start a tag is kept as text.
+      const safe = e.value.replace(/\{(?=[{%#])/g, "{{ '{' }}");
+      out = out.slice(0, e.start) + safe + out.slice(e.end);
+      applied.push({ edit: e, method: "replaced-text" });
+      continue;
+    }
+    if (e.kind === "number") {
+      if (!/^-?\d+(\.\d+)?$/.test(raw) || !Number.isFinite(e.value)) {
+        applied.push({ edit: e, method: "not-found" });
+        continue;
+      }
+      out = out.slice(0, e.start) + String(e.value) + out.slice(e.end);
+      applied.push({ edit: e, method: "replaced-number" });
+      continue;
+    }
     if (!/^['"]/.test(raw)) {
       applied.push({ edit: e, method: "not-found" });
       continue;
@@ -172,7 +198,7 @@ export function applyEdits(source: string, edits: Edit[]): { source: string; app
 
   const prepend: string[] = [];
   for (const e of edits) {
-    if (e.kind === "literal") continue;
+    if (e.kind === "literal" || e.kind === "number" || e.kind === "text" || e.kind === "compat") continue;
     if (e.kind === "constant") {
       const hit = findConstant(out, e.name);
       if (!hit) {
@@ -202,6 +228,11 @@ export function applyEdits(source: string, edits: Edit[]): { source: string; app
     applied.push({ edit: e, method: "added-default" });
   }
   if (prepend.length > 0) out = prepend.join("\n") + "\n" + out;
+  for (const e of edits) {
+    if (e.kind !== "compat") continue;
+    out = compatRewrite(out).source;
+    applied.push({ edit: e, method: "compat" });
+  }
   return { source: out, applied };
 }
 

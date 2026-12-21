@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
-  clearOverrideTemplate, detectFamily, fetchTemplate, HfError, makeEdit, parseModelRef, present, snippetFor, verdict, writeOverrideTemplate,
+  clearOverrideTemplate, detectFamily, editKey, fetchTemplate, HfError, makeEdit, parseModelRef, present, snippetFor, verdict, writeOverrideTemplate,
   type Analysis, type CategoryId, type Edit, type EditValue, type Family, type FetchedTemplate, type Item, type Mode,
 } from "@ect/core";
 import { DEFAULT_AI, type AiSettings } from "./ai-clients";
@@ -212,18 +212,15 @@ export function App() {
 
   const valueOf = (item: Item): EditValue | undefined => {
     const e = edits[item.key];
-    return e ? (e.value as EditValue) : item.defaultValue;
+    return e && "value" in e ? (e.value as EditValue) : item.defaultValue;
   };
 
-  const fixApplied = (fixEdits: Edit[]) => fixEdits.every((e) => {
-    const key = e.kind === "default" ? `default:${e.name}` : e.kind === "constant" ? `constant:${e.name}` : `literal:${e.start}`;
-    return JSON.stringify(edits[key]) === JSON.stringify(e);
-  });
+  const fixApplied = (fixEdits: Edit[]) => fixEdits.every((e) => JSON.stringify(edits[editKey(e)]) === JSON.stringify(e));
   const applyFix = (fixEdits: Edit[], on: boolean) =>
     setEdits((prev) => {
       const next = { ...prev };
       for (const e of fixEdits) {
-        const key = e.kind === "default" ? `default:${e.name}` : e.kind === "constant" ? `constant:${e.name}` : `literal:${e.start}`;
+        const key = editKey(e);
         if (on) next[key] = e;
         else delete next[key];
       }
@@ -232,7 +229,13 @@ export function App() {
 
   const edited = result?.edited ?? doc?.template ?? "";
   const changeCount = editList.length;
-  const v = testing ? null : verdict(result?.report ?? null, mode);
+  const compatNotice = presentation?.notices.find((n) => n.id === "compat");
+  const unreadableOutput = Boolean(compatNotice?.fix && !fixApplied(compatNotice.fix.edits));
+  const tested = testing ? null : verdict(result?.report ?? null, mode);
+  // The new template must load in LM Studio: until the syntax fix is on, say so instead of "works".
+  const v = tested && unreadableOutput
+    ? { ok: false, text: mode === "easy" ? "LM Studio still can't read this. Use Fix it at the top." : "Output still fails to parse in @huggingface/jinja; apply the compat fix." }
+    : tested;
 
   // ---------------------------------------------------------------- AI descriptions
 

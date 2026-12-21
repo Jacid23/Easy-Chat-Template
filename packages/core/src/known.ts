@@ -285,6 +285,22 @@ export const KNOWN_SETTINGS: Record<string, KnownSetting> = {
   }),
 };
 
+// Other names templates use for the same things.
+KNOWN_SETTINGS.cutoff_date = KNOWN_SETTINGS.knowledge_cutoff;
+KNOWN_SETTINGS.deferred_render_mode = entry({
+  category: "tools",
+  options: ["tool_name_and_description", "tool_name_only"],
+  easy: {
+    label: "How hidden tools are listed",
+    what: "Some chat apps keep rarely used tools hidden until the model asks for them. This sets how those hidden tools are listed for the model.",
+    effect: "Name and description: the model can tell what each one does, using a little more room. Name only: shortest list, but the model has to guess from the names.",
+  },
+  advanced: {
+    what: "Render mode for tools marked defer_loading: \"tool_name_and_description\" or \"tool_name_only\".",
+    effect: "Changes the deferred-tool lines in the tools section; only applies when the request includes deferred tools.",
+  },
+});
+
 /** Settings the thinking toggle in common front-ends sends. */
 export const THINKING_SWITCHES = ["enable_thinking", "thinking"];
 

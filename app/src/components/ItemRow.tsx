@@ -32,7 +32,8 @@ export function ItemRow(p: RowProps) {
   const { item, mode, value, changed, onChange, ai, aiPending, optionDescs, breakFixed } = p;
   const v = voices(item, ai);
   const voice = mode === "easy" ? v.easy : v.advanced;
-  const set = (x: EditValue | undefined) => onChange(x === undefined || same(x, item.defaultValue) ? undefined : x);
+  const set = (x: EditValue | undefined) =>
+    onChange(x === undefined || same(x, item.defaultValue) || (x === "" && item.defaultValue === undefined) ? undefined : x);
   const c = item.control;
   const inline = c.type === "toggle" || c.type === "segmented" || c.type === "number";
 
@@ -205,10 +206,11 @@ function BodyControl(props: { item: Item; mode: Mode; value: EditValue | undefin
     case "text":
     default: {
       const text = value === undefined || value === null ? "" : String(value);
+      const placeholder = item.placeholder?.[mode];
       return c.type === "text" && c.multiline ? (
-        <textarea className="field" value={text} onChange={(e) => set(e.target.value)} aria-label={item.easy.label} spellCheck />
+        <textarea className="field" value={text} placeholder={placeholder} onChange={(e) => set(e.target.value)} aria-label={item.easy.label} spellCheck />
       ) : (
-        <input className="field" value={text} onChange={(e) => set(e.target.value)} aria-label={item.easy.label} />
+        <input className="field" value={text} placeholder={placeholder} onChange={(e) => set(e.target.value)} aria-label={item.easy.label} />
       );
     }
   }

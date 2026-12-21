@@ -45,8 +45,17 @@ A category the template doesn't use doesn't appear. Each setting gets the contro
 | text | text box |
 | a list (e.g. built-in tools) | checkboxes |
 
-**Every editable point is shown**, including values set inside the template ("constants") and each
-piece of built-in instruction text.
+**Every editable point is shown**:
+
+- settings your chat app can send, including choices that only matter with tools
+- values set inside the template ("constants")
+- tables of numbers, one row per entry (e.g. the "Reasoning strength" for each effort level)
+- every sentence the model reads that's written into the template: the identity line, built-in
+  instructions, tool instructions, whether written as quoted text or as plain template text
+- the built-in system prompt
+
+Dates and other values the template prints as they are get a text field, never another setting's
+choices. A date the template fills in itself shows "Filled in automatically" until you type one.
 
 ## 3. Easy and Advanced
 
@@ -140,6 +149,15 @@ everything still works", "Tested: works, and fixes 4 problems", or a plain warni
 
 When the engine can work out a fix for a problem (like DavidAU's crash when thinking is off), the problem
 appears at the top of the page with a **Fix it** button and an Undo.
+
+**Templates LM Studio can't read.** LM Studio and this app read templates with the same engine
+(`@huggingface/jinja`). Some templates are written for Python's Jinja and use syntax that engine
+doesn't know, so LM Studio refuses to load them. When the app knows an exact equivalent (for example
+`x is sameas false` → `x is false`), it reads the template anyway, says "LM Studio can't read this
+template", and **Fix it** writes the equivalent into the new template; until then the line next to
+Save warns that LM Studio still can't read it. Swaps are only made inside template code, never in text
+or quoted strings, and only where both forms mean exactly the same thing. Anything without a safe swap
+(like the `unique` filter) is named plainly, with when it will fail ("when tools are used").
 
 ## 9. AI
 

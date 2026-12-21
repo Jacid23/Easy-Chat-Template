@@ -22,11 +22,15 @@ export type Control =
 export type EditTarget =
   | { kind: "default"; name: string }
   | { kind: "constant"; name: string }
-  | { kind: "literal"; start: number; end: number };
+  | { kind: "literal"; start: number; end: number }
+  | { kind: "number"; start: number; end: number }
+  | { kind: "text"; start: number; end: number };
 
 export interface Item {
   /** Stable key, also the key of this item's edit. */
   key: string;
+  /** Shown in an empty text field when the template computes the default itself (e.g. today's date). */
+  placeholder?: { easy: string; advanced: string };
   /** Variable name, or "" for text pieces of the system prompt. */
   name: string;
   category: CategoryId;
@@ -184,7 +188,14 @@ function settingItem(s: Setting, a?: Analysis): Item {
     advanced: `${s.name} = ${JSON.stringify(b.value)} raises: ${b.error}`,
   }));
 
+  const placeholder =
+    control.type === "text" && s.defaultValue === undefined
+      ? /date/i.test(s.name)
+        ? { easy: "Filled in automatically with today's date", advanced: "Computed by the template (e.g. strftime_now) or sent by the app" }
+        : { easy: "Empty unless your chat app sends it", advanced: "Undefined unless passed as a kwarg" }
+      : undefined;
   return {
+    placeholder,
     key: `default:${s.name}`,
     name: s.name,
     category,
@@ -258,10 +269,48 @@ function promptItems(a: Analysis): Item[] {
 function notice(a: Analysis, p: Problem): Notice | null {
   const adv = { title: p.title, detail: p.detail };
   if (p.id === "parse") {
-    return { id: p.id, severity: p.severity, easy: { title: "This template can't be read", detail: "It contains a mistake that stops it from working at all, so there's nothing to change until the model maker fixes it." }, advanced: adv };
+    return {
+      id: p.id,
+      severity: p.severity,
+      easy: {
+        title: "This template can't be read",
+        detail: "It uses something LM Studio's template reader doesn't understand, and this app reads templates the same way, so LM Studio will show an error for this model too. The app doesn't know a safe way to fix this one yet.",
+      },
+      advanced: adv,
+    };
+  }
+  if (p.id === "compat") {
+    return {
+      id: p.id,
+      severity: p.severity,
+      easy: {
+        title: "LM Studio can't read this template",
+        detail: "It uses a way of writing a check that LM Studio doesn't understand, so the model won't load its template there. Fix it swaps that for a version that means exactly the same thing, so the model behaves the same.",
+      },
+      advanced: adv,
+      fix: p.fix && { easy: "Fix it", advanced: `Fix: ${p.fix.label}`, edits: p.fix.edits },
+    };
   }
   if (p.id.startsWith("base-")) {
-    return { id: p.id, severity: p.severity, easy: { title: "This model fails on some conversations", detail: `Even before you change anything, it can't handle "${p.title.replace(/^Fails on "|"$/g, "")}" conversations.` }, advanced: adv };
+    const when: Record<string, string> = {
+      chat: "in normal chats",
+      "no-system": "in chats without a system prompt",
+      "multi-turn": "in longer chats",
+      tools: "when tools are used",
+    };
+    const phrase = when[p.id.slice(5)] ?? "in some chats";
+    const unsupported = /Unknown (?:\w+ )?(filter|test)[^:]*: (\w+)/.exec(p.detail);
+    return {
+      id: p.id,
+      severity: p.severity,
+      easy: unsupported
+        ? {
+            title: `This model fails ${phrase} in LM Studio`,
+            detail: `The template uses a feature (the "${unsupported[2]}" ${unsupported[1]}) that LM Studio's template reader doesn't support, so it will show an error ${phrase}. There's no safe swap for it, so only the model maker can fix this. Everything else works.`,
+          }
+        : { title: `This model fails ${phrase}`, detail: `Even before you change anything, the template stops with an error ${phrase}.` },
+      advanced: adv,
+    };
   }
   if (p.id.startsWith("break-")) {
     const name = p.id.slice(6);
@@ -313,6 +362,8 @@ export function present(a: Analysis, snippetFor: (name: string) => string = () =
     ...a.settings.map((s) => settingItem(s, a)),
     ...promptItems(a),
     ...a.constants.map((k) => constantItem(a, k, snippetFor(k.name), fallbackSetting(a, k.name))),
+    ...tableItems(a),
+    ...builtInItems(a),
   ];
   // A constant already reachable as a setting, or that only holds a list of names, adds nothing.
   const settingNames = new Set(a.settings.map((s) => s.name));
@@ -327,6 +378,105 @@ export function present(a: Analysis, snippetFor: (name: string) => string = () =
 }
 
 /** The setting whose crash a fix to this constant repairs, if any. */
+// ------------------------------------------------------------------ number tables and built-in text
+
+function tableItems(a: Analysis): Item[] {
+  const items: Item[] = [];
+  for (const t of a.tables) {
+    for (const e of t.entries) {
+      const u = a.usage[`number:${e.start}`];
+      const rendered = u && u.where !== "unused";
+      const owner = u?.when[0]?.setting;
+      // Numbers the sample chats never showed go under Other settings, not next to the main controls.
+      const category: CategoryId = !rendered ? "other" : owner ? (KNOWN_SETTINGS[owner]?.category ?? guessCategory(owner)) : guessCategory(t.name);
+      const prefix = (u?.added ?? "").replace(/[\s:=]+$/, "").trim();
+      const named = /^[A-Za-z][A-Za-z ()-]{2,32}$/.test(prefix) ? prefix : "";
+      const when = rendered && u!.when.length ? ` when ${whenEasy(a, u!.when)}` : "";
+      const thinking = category === "thinking";
+      items.push({
+        key: `number:${e.start}`,
+        name: `${t.name}.${e.key}`,
+        category,
+        control: { type: "number" },
+        defaultValue: e.value,
+        easy: {
+          label: named ? `${named} at ${prettyOption(e.key)}` : `${prettyName(t.name)}: ${prettyOption(e.key)}`,
+          what: rendered
+            ? (named ? `The number the model is told as "${named}: ${e.value}"` : `A number added to ${PLACE_EASY[u!.where]}`) + `${when}.`
+            : `A number the template keeps for "${prettyOption(e.key)}". It made no visible difference in the sample chats.`,
+          effect: rendered
+            ? thinking
+              ? "A higher number should make the model think longer and harder at this level, a lower one shorter. The model was trained on the original numbers, so stay near them."
+              : "The model reads this number at that setting. Stay near the original unless you know what it does."
+            : "Leave it unless you know what it's for.",
+        },
+        advanced: {
+          label: `${t.name}['${e.key}']`,
+          what: `Entry in the number table ${t.name}` +
+            (rendered ? `, rendered into ${PLACE_ADV[u!.where]}${named ? ` as "${named}: N"` : ""}${u!.when.length ? ` when ${whenAdv(u!.when)}` : ""} (found by testing).` : "; not rendered in any tested scenario."),
+          effect: "",
+        },
+        needsAi: false,
+        aiSnippet: "",
+        noEffect: !rendered,
+        breaks: [],
+        target: { kind: "number", start: e.start, end: e.end },
+      });
+    }
+  }
+  return items;
+}
+
+function builtInItems(a: Analysis): Item[] {
+  const counts = new Map<string, number>();
+  return a.builtInText.map((t) => {
+    const chat = t.scenarios.some((id) => id !== "tools");
+    const identity = /^\s*you are\b/i.test(t.value);
+    const kind = identity ? "identity" : !chat ? "tools" : t.where === "reply" ? "reply" : "instruction";
+    const base = { identity: "Who the model says it is", tools: "Tool instructions", reply: "Reply opener", instruction: "Built-in instruction" }[kind];
+    const n = (counts.get(base) ?? 0) + 1;
+    counts.set(base, n);
+    const label = n > 1 ? `${base} ${n}` : base;
+    const always = ["chat", "no-system"].every((id) => t.scenarios.includes(id));
+    const easy: Voice = {
+      identity: {
+        label,
+        what: `The sentence${always ? " at the start of every chat" : ""} that tells the model who it is.`,
+        effect: "Change it and the model will introduce and describe itself differently.",
+      },
+      tools: {
+        label,
+        what: "Text the model is given when tools are available, explaining how to use them.",
+        effect: "Rewrite it to change how the model is told to use tools. Keep any tool names and formats it mentions.",
+      },
+      reply: { label, what: "Text placed at the start of the model's reply.", effect: "The model continues from this text, so it changes how replies begin." },
+      instruction: {
+        label,
+        what: `A sentence the template adds to the model's instructions ${always ? "in every chat" : "in some chats"}.`,
+        effect: "The model reads exactly what you write here. Rewrite or remove it to change that part of its instructions.",
+      },
+    }[kind];
+    return {
+      key: `${t.raw ? "text" : "literal"}:${t.start}`,
+      name: "",
+      category: (kind === "tools" ? "tools" : "instructions") as CategoryId,
+      control: { type: "text" as const, multiline: t.value.length > 60 },
+      defaultValue: t.value,
+      easy,
+      advanced: {
+        label: identity ? "Identity literal" : kind === "tools" ? "Tool-section literal" : "Built-in string literal",
+        what: `${t.raw ? "Template text" : "String literal"} rendered into ${PLACE_ADV[t.where] || "the prompt"} in scenarios: ${t.scenarios.join(", ")} (found by testing).`,
+        effect: "Edits replace the rendered text verbatim.",
+      },
+      needsAi: false,
+      aiSnippet: "",
+      noEffect: false,
+      breaks: [],
+      target: t.raw ? { kind: "text" as const, start: t.start, end: t.end } : { kind: "literal" as const, start: t.start, end: t.end },
+    };
+  });
+}
+
 // ------------------------------------------------------------------ wording from tested usage
 
 const PLACE_EASY = {
@@ -542,7 +692,26 @@ function fallbackSetting(a: Analysis, constant: string): string | null {
 }
 
 function rank(it: Item): number {
-  return it.target.kind === "default" ? (it.needsAi ? 1 : 0) : it.target.kind === "literal" ? 0.5 : 2;
+  const k = it.target.kind;
+  return k === "default" ? (it.needsAi ? 1 : 0) : k === "number" ? (it.noEffect ? 3 : 0.3) : k === "literal" || k === "text" ? 0.5 : 2;
+}
+
+/** The key an edit is stored under in the app: the same key as the item that owns it. */
+export function editKey(e: Edit): string {
+  switch (e.kind) {
+    case "default":
+      return `default:${e.name}`;
+    case "constant":
+      return `constant:${e.name}`;
+    case "literal":
+      return `literal:${e.start}`;
+    case "number":
+      return `number:${e.start}`;
+    case "text":
+      return `text:${e.start}`;
+    case "compat":
+      return "compat";
+  }
 }
 
 export function makeEdit(target: EditTarget, value: EditValue): Edit {
@@ -553,6 +722,10 @@ export function makeEdit(target: EditTarget, value: EditValue): Edit {
       return { kind: "constant", name: target.name, value: value as string | number };
     case "literal":
       return { kind: "literal", start: target.start, end: target.end, value: String(value) };
+    case "number":
+      return { kind: "number", start: target.start, end: target.end, value: Number(value) };
+    case "text":
+      return { kind: "text", start: target.start, end: target.end, value: String(value) };
   }
 }
 
